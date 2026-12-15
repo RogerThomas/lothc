@@ -241,7 +241,7 @@ async def _async_stalls(targets: _Targets) -> None:
     async with HTTPClient(base_url=targets.http, read_timeout=0.01) as client:
         for _ in range(targets.rounds):
             with suppress(HTTPTimeoutError):
-                stream = client.stream_get("stall-after-first-chunk", params={"seconds": 0.05})
+                stream = client.stream_get("stall-after-first-chunk", params={"seconds": 1})
                 _ = [chunk async for chunk in stream]
 
 
@@ -421,7 +421,7 @@ def _sync_stalls(targets: _Targets) -> None:
     with SyncHTTPClient(base_url=targets.http, read_timeout=0.01) as client:
         for _ in range(targets.rounds):
             with suppress(HTTPTimeoutError):
-                _ = list(client.stream_get("stall-after-first-chunk", params={"seconds": 0.05}))
+                _ = list(client.stream_get("stall-after-first-chunk", params={"seconds": 1}))
 
 
 def _sync_untrusted(targets: _Targets) -> None:
