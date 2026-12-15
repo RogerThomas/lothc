@@ -14,7 +14,7 @@ import socket
 import ssl
 import sys
 import threading
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import ThreadingHTTPServer
@@ -37,7 +37,7 @@ class _HTTP2State:
     """What every HTTP/2 connection of one server shares: its connection numbers, and how often
     each behaviour's key was requested."""
 
-    connections: itertools.count[int] = field(default_factory=itertools.count)
+    connections: Iterator[int] = field(default_factory=itertools.count)
     attempts: dict[str, int] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
