@@ -164,6 +164,15 @@ class TestAppHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         return json.loads(self.rfile.read(length)) if length else {}
 
+    def _handle_echo_raw_body(self) -> None:
+        # The request body back as the response body, byte for byte.
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def _handle_echo_body(self) -> None:
         length = int(self.headers.get("Content-Length", "0"))
         raw_body = self.rfile.read(length)
@@ -1449,6 +1458,8 @@ class TestAppHandler(BaseHTTPRequestHandler):
             return
         if urlparse(self.path).path == "/echo-request":
             self._handle_echo_request()
+        elif self.path == "/echo-raw-body":
+            self._handle_echo_raw_body()
         elif self.path.startswith("/items/"):
             item_id = int(self.path.removeprefix("/items/"))
             body = self._read_json_body()

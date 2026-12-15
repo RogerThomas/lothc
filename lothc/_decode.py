@@ -6,7 +6,7 @@ from collections.abc import (
     Buffer,
     Mapping,
 )
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from json import loads as _json_loads
 from typing import (
     Annotated,
@@ -72,27 +72,53 @@ def _require_json_object(parsed: object) -> dict[str, Any]:
 type _JSONInput = str | bytes | bytearray
 
 
+def _msgspec_dict_decoder() -> Decoder[dict[str, Any]] | None:
+    return Decoder(dict) if msgspec_installed else None
+
+
+def _decode_json_object(
+    data: _JSONInput, msgspec_decoder: Decoder[dict[str, Any]] | None
+) -> dict[str, Any]:
+    """`data` as a JSON object, exactly as stdlib `json` decodes it. msgspec parses it first when
+    installed (2-3x faster); anything msgspec rejects (`NaN`, `1e400`, a lone surrogate, UTF-16
+    bytes, nesting deeper than its stack allows, a non-object) goes to stdlib, so the result, or
+    the error, is always stdlib's. Where both accept an input, they decode it identically."""
+    if msgspec_decoder is not None:
+        try:
+            parsed = msgspec_decoder.decode(data)
+        except (msgspec.DecodeError, UnicodeError, RecursionError):
+            # Handled below, outside this block, so stdlib's error isn't chained to msgspec's.
+            pass
+        else:
+            return parsed
+    # stdlib `json`, not pyreqwest's `.json()`: that raises pyreqwest's own `JSONDecodeError`,
+    # and reading the body separately is what lets a body cut short be told apart from one that
+    # just isn't valid JSON.
+    return _require_json_object(_json_loads(data))
+
+
 @dataclass(slots=True)
 class _JSONObjectDecoder:
-    """`into=dict`/`dict[str, Any]`: stdlib `json`, so it works with neither extra installed."""
+    """`into=dict`/`dict[str, Any]`: works with neither extra installed, and uses msgspec when
+    it is."""
+
+    _msgspec_decoder: Decoder[dict[str, Any]] | None = field(default_factory=_msgspec_dict_decoder)
 
     def decode(self, data: _JSONInput) -> dict[str, Any]:
-        # stdlib `json`, not pyreqwest's `.json()`: that raises pyreqwest's own
-        # `JSONDecodeError`, and reading the body separately is what lets a body cut short be
-        # told apart from one that just isn't valid JSON.
-        return _require_json_object(_json_loads(data))
+        return _decode_json_object(data, self._msgspec_decoder)
 
 
 @dataclass(slots=True)
 class _DictSubclassDecoder:
-    """`into=` a bare `dict` subclass (`OrderedDict`, `defaultdict`, a caller's own): stdlib
-    `json` like `dict`, then built as that subclass, so it needs no extra. msgspec would reject
+    """`into=` a bare `dict` subclass (`OrderedDict`, `defaultdict`, a caller's own): decoded
+    like `dict`, then built as that subclass, so it needs no extra. msgspec alone would reject
     most of them (it only builds a plain `dict`)."""
 
     _form: type[dict[Any, Any]]
+    _msgspec_decoder: Decoder[dict[str, Any]] | None = field(default_factory=_msgspec_dict_decoder)
 
     def decode(self, data: _JSONInput) -> dict[Any, Any]:
-        parsed = _require_json_object(_json_loads(data))
+        parsed = _decode_json_object(data, self._msgspec_decoder)
         if issubclass(self._form, defaultdict):
             # `defaultdict`'s first positional argument is its `default_factory`.
             return self._form(None, parsed)
