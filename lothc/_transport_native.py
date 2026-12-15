@@ -494,6 +494,21 @@ def _finish_undecoded(
 
 
 @dataclass(slots=True)
+class _FirstExchange:
+    """What a call's first exchange came to, made before the middleware chain, whose first
+    `_attempt` takes it instead of sending again (`_send_through_middleware`)."""
+
+    outcome: Response[Any, Any] | HTTPTransportError
+    spent: bool = False
+
+    def take(self) -> Response[Any, Any]:
+        self.spent = True
+        if isinstance(self.outcome, HTTPTransportError):
+            raise self.outcome
+        return self.outcome
+
+
+@dataclass(slots=True)
 class _NativeCall:
     """A buffered request as the pool's `request` takes it, kept for each exchange the middleware
     chain makes (`_NativeTransport._send_through_middleware`), as pyreqwest's retries copy it."""
@@ -1211,27 +1226,31 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
         reauth: _InvalidatableAuth | None,
         token: str | None,
         hook: _AttemptHook | None,
+        first: _FirstExchange | None,
     ) -> Response[Any, Any]:
         """One pass through `_ReauthMiddleware` (`_reauthenticated`), with the hook's headers for
         this attempt, if any. Each exchange comes back undecoded and unraised, so its status is
-        seen first."""
-        response = await self._exchange(
-            pool,
-            call.method,
-            call.path,
-            call.query,
-            call.headers,
-            auth,
-            call.body,
-            call.body_kind,
-            call.timeout,
-            None,
-            None,
-            None,
-            None if hook is None else hook.enter,
-            headers_only=False,
-            defer_error=False,
-        )
+        seen first. The first takes `first`'s outcome, if the call made one already."""
+        if first is not None and not first.spent:
+            response = first.take()
+        else:
+            response = await self._exchange(
+                pool,
+                call.method,
+                call.path,
+                call.query,
+                call.headers,
+                auth,
+                call.body,
+                call.body_kind,
+                call.timeout,
+                None,
+                None,
+                None,
+                None if hook is None else hook.enter,
+                headers_only=False,
+                defer_error=False,
+            )
         if reauth is not None and token is not None and response.status == 401:
             hook_headers = None if hook is None else hook.headers
             response = await self._reauthenticated(
@@ -1273,20 +1292,56 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
             # After the auth, as without a hook: what the request would raise first, this does.
             hook.request_info = pool.request_info(call.method, call.path, call.query)
         started = time.monotonic()
-        attempt = partial(self._attempt, pool, call, auth, reauth, token, hook)
-        if retries and call.replayable:
-            response, ruled = await _retried(
-                self._retry,
-                retries,
-                attempt,
-                _response_retry_signal,
-                _native_retryable,
-                _response_ruling(self._retry, error_class, call.method),
-                hook,
+        retried = bool(retries) and call.replayable
+        response: Response[Any, Any] | None = None
+        first: _FirstExchange | None = None
+        if hook is None and self._retry.rule is None:
+            # The first exchange, awaited here: the chain's frames are for the rare outcome it has
+            # something to do about. What `request` raises itself is never retried.
+            fut = pool.request(
+                call.method,
+                call.path,
+                call.query,
+                call.headers,
+                auth,
+                call.body,
+                call.body_kind,
+                None,
+                call.timeout,
+                None,
+                None,
+                False,  # noqa: FBT003 — the native side's positional `headers_only`
+                False,  # noqa: FBT003 — and its `defer_error`
             )
-        else:
-            response = await attempt()
-            ruled = None
+            try:
+                response = await fut
+            except asyncio.CancelledError:
+                pool.cancel(fut)
+                raise
+            except HTTPTransportError as error:
+                if not retried:
+                    raise
+                first = _FirstExchange(error)
+            else:
+                if (retried and response.status in self._retry.statuses) or (
+                    response.status == 401 and reauth is not None and token is not None
+                ):
+                    first, response = _FirstExchange(response), None
+        ruled = None
+        if response is None:
+            attempt = partial(self._attempt, pool, call, auth, reauth, token, hook, first)
+            if retried:
+                response, ruled = await _retried(
+                    self._retry,
+                    retries,
+                    attempt,
+                    _response_retry_signal,
+                    _native_retryable,
+                    _response_ruling(self._retry, error_class, call.method),
+                    hook,
+                )
+            else:
+                response = await attempt()
         return _finish_undecoded(
             response,
             decode,
@@ -1870,27 +1925,31 @@ class _SyncNativeTransport:
         reauth: _SyncInvalidatableAuth | None,
         token: str | None,
         hook: _AttemptHook | None,
+        first: _FirstExchange | None,
     ) -> Response[Any, Any]:
         """One pass through `_ReauthMiddleware` (`_reauthenticated`), with the hook's headers for
         this attempt, if any. Each exchange comes back undecoded and unraised, so its status is
-        seen first."""
-        response = self._exchange(
-            pool,
-            call.method,
-            call.path,
-            call.query,
-            call.headers,
-            auth,
-            call.body,
-            call.body_kind,
-            call.timeout,
-            None,
-            None,
-            None,
-            None if hook is None else hook.enter,
-            headers_only=False,
-            defer_error=False,
-        )
+        seen first. The first takes `first`'s outcome, if the call made one already."""
+        if first is not None and not first.spent:
+            response = first.take()
+        else:
+            response = self._exchange(
+                pool,
+                call.method,
+                call.path,
+                call.query,
+                call.headers,
+                auth,
+                call.body,
+                call.body_kind,
+                call.timeout,
+                None,
+                None,
+                None,
+                None if hook is None else hook.enter,
+                headers_only=False,
+                defer_error=False,
+            )
         if reauth is not None and token is not None and response.status == 401:
             hook_headers = None if hook is None else hook.headers
             response = self._reauthenticated(pool, call, reauth, token, response, hook_headers)
@@ -1926,20 +1985,52 @@ class _SyncNativeTransport:
             # After the auth, as without a hook: what the request would raise first, this does.
             hook.request_info = pool.request_info(call.method, call.path, call.query)
         started = time.monotonic()
-        attempt = partial(self._attempt, pool, call, auth, reauth, token, hook)
-        if retries and call.replayable:
-            response, ruled = _retried_sync(
-                self._retry,
-                retries,
-                attempt,
-                _response_retry_signal,
-                _native_retryable,
-                _response_ruling_sync(self._retry, error_class, call.method),
-                hook,
-            )
-        else:
-            response = attempt()
-            ruled = None
+        retried = bool(retries) and call.replayable
+        response: Response[Any, Any] | None = None
+        first: _FirstExchange | None = None
+        if hook is None and self._retry.rule is None:
+            # The first exchange, made here: the chain's frames are for the rare outcome it has
+            # something to do about.
+            try:
+                response = pool.request(
+                    call.method,
+                    call.path,
+                    call.query,
+                    call.headers,
+                    auth,
+                    call.body,
+                    call.body_kind,
+                    None,
+                    call.timeout,
+                    None,
+                    None,
+                    False,  # noqa: FBT003 — the native side's positional `headers_only`
+                    False,  # noqa: FBT003 — and its `defer_error`
+                )
+            except HTTPTransportError as error:
+                if not retried:
+                    raise
+                first = _FirstExchange(error)
+            else:
+                if (retried and response.status in self._retry.statuses) or (
+                    response.status == 401 and reauth is not None and token is not None
+                ):
+                    first, response = _FirstExchange(response), None
+        ruled = None
+        if response is None:
+            attempt = partial(self._attempt, pool, call, auth, reauth, token, hook, first)
+            if retried:
+                response, ruled = _retried_sync(
+                    self._retry,
+                    retries,
+                    attempt,
+                    _response_retry_signal,
+                    _native_retryable,
+                    _response_ruling_sync(self._retry, error_class, call.method),
+                    hook,
+                )
+            else:
+                response = attempt()
         return _finish_undecoded(
             response,
             decode,

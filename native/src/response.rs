@@ -4,9 +4,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
 use http::{HeaderMap, Response, Version};
-use http_body_util::BodyExt;
+use http_body_util::{BodyExt, Collected};
 use hyper::body::{Body, Incoming};
 use hyper::client::conn::http1::SendRequest;
 use pyo3::exceptions::PyRuntimeError;
@@ -25,12 +25,33 @@ use crate::redirect::{Hop, Redirect};
 
 pub(crate) type Sender = SendRequest<RequestBody>;
 
+/// A response's whole body: the chunks it was read in, or one buffer (a decompressed or mocked
+/// body). The chunks are only ever put together in the `bytes` Python gets, so a large body is
+/// copied once on its way there, not twice.
+pub(crate) enum WholeBody {
+    Chunks(Collected<Bytes>),
+    Buffer(Bytes),
+}
+
+impl WholeBody {
+    fn into_py(self, py: Python<'_>) -> PyResult<Bound<'_, PyBytes>> {
+        let mut chunks = match self {
+            Self::Buffer(buffer) => return Ok(PyBytes::new(py, &buffer)),
+            Self::Chunks(collected) => collected.aggregate(),
+        };
+        PyBytes::new_with(py, chunks.remaining(), |destination| {
+            chunks.copy_to_slice(destination);
+            Ok(())
+        })
+    }
+}
+
 /// The status line, headers and whole body of a response.
 pub(crate) struct Head {
     pub(crate) status: u16,
     pub(crate) version: Version,
     pub(crate) headers: HeaderMap,
-    pub(crate) body: Bytes,
+    pub(crate) body: WholeBody,
 }
 
 /// Send one request on a ready connection and wait for the response's head. A request hyper
@@ -71,8 +92,8 @@ fn arrived(response: &Response<Incoming>, redirect: Option<&mut Redirect>, cooki
 /// Read the whole of a final response's `body` (decoded, if its headers say so).
 async fn read<B: Body<Data = Bytes, Error = hyper::Error> + Unpin>(mut parts: http::response::Parts, body: B) -> Result<Head, Failure> {
     let body = match decompress::coding(&parts.headers) {
-        None => body.collect().await.map_err(|e| Failure::of_read(&e))?.to_bytes(),
-        Some(coding) => decompress::read(coding, &mut parts.headers, body).await?,
+        None => WholeBody::Chunks(body.collect().await.map_err(|e| Failure::of_read(&e))?),
+        Some(coding) => WholeBody::Buffer(decompress::read(coding, &mut parts.headers, body).await?),
     };
     Ok(Head { status: parts.status.as_u16(), version: parts.version, headers: parts.headers, body })
 }
@@ -291,7 +312,7 @@ impl Glue {
         };
         let elapsed = exchange.started.elapsed().as_secs_f64();
         let request_info = self.request_info(py, exchange)?;
-        let body = PyBytes::new(py, &head.body);
+        let body = head.body.into_py(py)?;
         let version = self.version(head.version);
         if head.status >= 400 {
             if let Some(raises) = &exchange.raises {

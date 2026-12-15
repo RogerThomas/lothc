@@ -99,6 +99,27 @@ class _Case:
 
 
 @dataclass(slots=True)
+class _JSONBodyCase:
+    id: str
+    # `Any`: some of these aren't a `JSONPayload` at all.
+    json: Any
+    body: bytes
+
+
+@dataclass(slots=True)
+class _JSONErrorCase:
+    id: str
+    json: Any
+    # Matched exactly, not as a base class.
+    error: type[Exception]
+    message: str
+
+
+class _DictSubclass(dict[str, int]):
+    pass
+
+
+@dataclass(slots=True)
 class _TunnelCase:
     id: str
     client: dict[str, Any]
@@ -2608,6 +2629,86 @@ def test_sync_without_a_base_url_an_absolute_url_goes_out_as_pinned(base_url: st
     case = _no_base_url_case()
 
     assert _sync_seen(SyncHTTPClient(), case, base_url, [_port(base_url)]) == case.expected
+
+
+# --- json= -------------------------------------------------------------------------------------
+# Values outside the plain `dict`/`list`/`str`/`int`/`float`/`bool`/`None` most bodies are made of.
+
+
+def _nested_lists(levels: int) -> list[Any]:
+    value: list[Any] = [1]
+    for _ in range(levels - 1):
+        value = [value]
+    return value
+
+
+def _json_body_cases() -> list[_JSONBodyCase]:
+    return [
+        _JSONBodyCase("dict-subclass", _DictSubclass({"b": 1, "a": 2}), b'{"a":2,"b":1}'),
+        _JSONBodyCase("depth-65", _nested_lists(65), b"[" * 65 + b"1" + b"]" * 65),
+        _JSONBodyCase(
+            "nan-and-infinity", [float("nan"), float("inf"), float("-inf")], b"[null,null,null]"
+        ),
+    ]
+
+
+def _json_error_cases() -> list[_JSONErrorCase]:
+    return [
+        _JSONErrorCase(
+            "non-str-key",
+            {1: "a"},
+            TypeError,
+            "unexpected type: 'int' object is not an instance of 'str'",
+        ),
+        _JSONErrorCase("int-beyond-64-bits", {"a": 2**64}, Exception, "JSON number out of range"),
+        _JSONErrorCase(
+            "lone-surrogate",
+            {"a": "\ud800"},
+            UnicodeEncodeError,
+            "'utf-8' codec can't encode character '\\ud800' in position 0: surrogates not allowed",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("case", _json_body_cases(), ids=lambda case: case.id)
+async def test_a_json_body_goes_out_as_pinned(base_url: str, case: _JSONBodyCase) -> None:
+    async with HTTPClient(base_url=base_url) as client:
+        response = await client.post("echo-request", json=case.json)
+    seen = _seen(response, [_port(base_url)])
+
+    assert seen.wire is not None
+    assert seen.wire.body == case.body
+
+
+@pytest.mark.parametrize("case", _json_body_cases(), ids=lambda case: case.id)
+def test_sync_a_json_body_goes_out_as_pinned(base_url: str, case: _JSONBodyCase) -> None:
+    with SyncHTTPClient(base_url=base_url) as client:
+        response = client.post("echo-request", json=case.json)
+    seen = _seen(response, [_port(base_url)])
+
+    assert seen.wire is not None
+    assert seen.wire.body == case.body
+
+
+@pytest.mark.parametrize("case", _json_error_cases(), ids=lambda case: case.id)
+async def test_a_json_body_that_cannot_be_written_raises(
+    base_url: str, case: _JSONErrorCase
+) -> None:
+    async with HTTPClient(base_url=base_url) as client:
+        with pytest.raises(case.error) as exc_info:
+            await client.post("echo-request", json=case.json)
+
+    assert (type(exc_info.value), str(exc_info.value)) == (case.error, case.message)
+
+
+@pytest.mark.parametrize("case", _json_error_cases(), ids=lambda case: case.id)
+def test_sync_a_json_body_that_cannot_be_written_raises(
+    base_url: str, case: _JSONErrorCase
+) -> None:
+    with SyncHTTPClient(base_url=base_url) as client, pytest.raises(case.error) as exc_info:
+        client.post("echo-request", json=case.json)
+
+    assert (type(exc_info.value), str(exc_info.value)) == (case.error, case.message)
 
 
 # --- TLS --------------------------------------------------------------------------------------
