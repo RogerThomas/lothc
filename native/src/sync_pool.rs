@@ -53,7 +53,8 @@ use std::collections::VecDeque;
 use std::future::{poll_fn, Future};
 use std::io;
 use std::net::{IpAddr, TcpStream};
-#[cfg(unix)] use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(unix)]
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -109,7 +110,10 @@ struct InFlight {
     /// later is refused, and a request whose socket it shut down sees it when it leaves.
     closed: bool,
     next: u64,
-    fds: Vec<(u64, Fd)>, #[cfg(windows)] wake: Option<Arc<WakePipe>>,
+    fds: Vec<(u64, Fd)>,
+    /// What `close()` wakes every `WSAPoll` with (`sync_pool/windows.rs`).
+    #[cfg(windows)]
+    wake: Option<Arc<WakePipe>>,
 }
 
 /// A connection's place in `InFlight` while a request runs on it, left on drop.
@@ -249,7 +253,8 @@ impl Waits<'_> {
 
 /// Wait for `fd` to be readable (or writable, if a send is blocked) until `deadline`: `None` if
 /// it passed first, else whether it is readable.
-#[cfg(unix)] fn wait(fd: Fd, ready: &PollReady, deadline: Option<Instant>) -> Result<Option<bool>, Failure> {
+#[cfg(unix)]
+fn wait(fd: Fd, ready: &PollReady, deadline: Option<Instant>) -> Result<Option<bool>, Failure> {
     loop {
         let Some(timeout) = poll_timeout(deadline) else { return Ok(None) };
         let events = if ready.wants_writable() { libc::POLLIN | libc::POLLOUT } else { libc::POLLIN };
@@ -288,7 +293,8 @@ enum Woke {
 
 /// `wait`, also watching `wake` (a `WakePipe`'s read end, drained once it fires), which wins
 /// over the socket when both are ready, as hyper-util's checkout is polled before its connect.
-#[cfg(unix)] fn wait_or_woken(fd: Fd, ready: &PollReady, wake: Option<&WakePipe>, deadline: Option<Instant>) -> Result<Woke, Failure> {
+#[cfg(unix)]
+fn wait_or_woken(fd: Fd, ready: &PollReady, wake: Option<&WakePipe>, deadline: Option<Instant>) -> Result<Woke, Failure> {
     let Some(wake) = wake else {
         return wait(fd, ready, deadline).map(|ready| if ready.is_some() { Woke::Socket } else { Woke::TimedOut });
     };
@@ -326,12 +332,14 @@ enum Woke {
 
 /// A pipe a thread waiting in poll(2) watches too, so another thread can wake it: a request mid
 /// proxy handshake that is handed a connection meanwhile.
-#[cfg(unix)] struct WakePipe {
+#[cfg(unix)]
+struct WakePipe {
     read: OwnedFd,
     write: OwnedFd,
 }
 
-#[cfg(unix)] impl WakePipe {
+#[cfg(unix)]
+impl WakePipe {
     fn new() -> io::Result<Self> {
         let mut fds = [0; 2];
         // SAFETY: `fds` is a writable array of the two descriptors pipe(2) fills in.
@@ -796,7 +804,9 @@ impl SyncPool {
         stream.set_nodelay(true).map_err(transport)?;
         stream.set_nonblocking(true).map_err(transport)?;
         let fd = stream.as_raw_fd();
-        let ready = PollReady::new(); #[cfg(windows)] ready.close_wake().attach(&self.in_flight);
+        let ready = PollReady::new();
+        #[cfg(windows)]
+        ready.close_wake().attach(&self.in_flight);
         let tunnel_config = target.route.tunnels_in_tls().then(|| self.tunnel_tls_config()).transpose()?;
         let handshake = target.route.handshake(&target.key.host, target.key.port, self.config.user_agent(), resolved, tunnel_config);
         let handshake = handshake.map_err(Failure::Transport)?.map(|handshake| -> HandshakeFuture {
@@ -1217,7 +1227,9 @@ impl SyncPool {
             // Under the lock, so no descriptor here can close (and its number be reused) first.
             for (_, fd) in &in_flight.fds {
                 shutdown(*fd);
-            } #[cfg(windows)] in_flight.wake.iter().for_each(|wake| wake.wake());
+            }
+            #[cfg(windows)]
+            in_flight.wake.iter().for_each(|wake| wake.wake());
         }
         lock(&self.shared.origins).list.clear();
     }

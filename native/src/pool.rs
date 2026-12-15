@@ -989,7 +989,14 @@ impl PoolState {
         let Some(callback) = &self.event_loop.on_writable else { return Ok(()) };
         for conn in writers {
             if let Some(c) = self.conns.get(conn).filter(|c| matches!(c.state, State::Ready | State::Handshaking)) {
-                #[cfg(unix)] self.event_loop.add_writer.call1(py, (c.fd, callback.clone_ref(py), conn))?; #[cfg(windows)] self.event_loop.add_writer.call1(py, (c.fd, callback.clone_ref(py), conn, PyBytes::new(py, &c.ready.as_ref().map(LoopReady::take_behind).unwrap_or_default())))?;
+                #[cfg(unix)]
+                let args = (c.fd, callback.clone_ref(py), conn);
+                // What its blocked send wrote behind, for `sock_sendall` (`io/windows.rs`).
+                #[cfg(windows)]
+                let behind = c.ready.as_ref().map(LoopReady::take_behind).unwrap_or_default();
+                #[cfg(windows)]
+                let args = (c.fd, callback.clone_ref(py), conn, PyBytes::new(py, &behind));
+                self.event_loop.add_writer.call1(py, args)?;
             }
         }
         Ok(())
@@ -1532,11 +1539,10 @@ impl PoolState {
             State::Connecting | State::Handshaking => self.abandon(py, conn, Failure::Timeout),
             State::Ready if c.ready.as_ref().is_some_and(LoopReady::handshaking) => match c.current {
                 Some(slot) => {
-                    #[cfg(unix)] let fd = c.fd;
                     if let Some(meta) = self.meta(slot) {
                         meta.timed_out = true;
                     }
-                    #[cfg(unix)] shutdown(fd); #[cfg(windows)] self.cut_off(conn);
+                    self.shut_down(conn);
                     Ok(())
                 }
                 None => self.retire(py, conn),
@@ -1569,7 +1575,7 @@ impl PoolState {
             if self.conns[conn].h2.is_some() {
                 return self.h2_time_out(py, conn, slot);
             }
-            #[cfg(unix)] shutdown(self.conns[conn].fd); #[cfg(windows)] self.cut_off(conn);
+            self.shut_down(conn);
         } else if let Some(origin) = self.meta(slot).map(|meta| meta.origin) {
             let waiting = match self.origins[origin].waiting.iter().position(|s| *s == slot) {
                 Some(pos) => self.origins[origin].waiting.remove(pos).is_some(),
@@ -1675,7 +1681,7 @@ impl PoolState {
                     self.h2_abort(conn, slot);
                     self.release(slot);
                 } else {
-                    #[cfg(unix)] shutdown(self.conns[conn].fd); #[cfg(windows)] self.cut_off(conn);
+                    self.shut_down(conn);
                 }
             }
         }
@@ -1940,7 +1946,7 @@ impl PoolState {
             // again to report the socket.
             self.cut_off(conn);
         } else {
-            #[cfg(unix)] shutdown(self.conns[conn].fd); #[cfg(windows)] self.cut_off(conn);
+            self.shut_down(conn);
         }
         self.run(py)
     }
@@ -1955,6 +1961,15 @@ impl PoolState {
                 waker.wake();
             }
         }
+    }
+
+    /// Shut `conn`'s socket down, failing whatever hyper waits on over it. On Windows nothing
+    /// reports that (`io/windows.rs`), so its tasks are woken too.
+    fn shut_down(&self, conn: usize) {
+        #[cfg(unix)]
+        shutdown(self.conns[conn].fd);
+        #[cfg(windows)]
+        self.cut_off(conn);
     }
 
     /// Fail everything still pending and drop every connection and the timer, except what the

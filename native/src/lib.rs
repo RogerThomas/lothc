@@ -26,7 +26,7 @@
 //! - `headers`: `RawHeaders`, a response's headers until `_LazyHeaders` reads them.
 //!
 //! Windows runs the same code over Winsock: each module with a POSIX-only part keeps its Windows
-//! twin in a `windows` child module (`io/windows.rs` and so on), so POSIX source lines never move.
+//! twin in a `windows` child module (`io/windows.rs` and so on).
 mod body;
 mod chunks;
 mod connect;

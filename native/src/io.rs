@@ -1,7 +1,7 @@
 //! Sockets for hyper: raw non-blocking `recv`/`send` on a file descriptor Python (async) or Rust
 //! (sync) owns, with readiness coming from wherever the pool waits: the asyncio loop's reader and
 //! writer callbacks (`LoopReady`) or `poll(2)` on the calling thread (`PollReady`). On Windows the
-//! same over a `SOCKET` (`io/windows.rs`), whose additions to a POSIX item share one of its lines.
+//! same over a `SOCKET` (`io/windows.rs`).
 use std::cell::Cell;
 use std::io;
 use std::pin::Pin;
@@ -16,7 +16,8 @@ use crate::tls::TlsSocket;
 
 /// `send(2)`, retrying on `EINTR`. `MSG_NOSIGNAL` so a peer that has gone away is an `EPIPE`
 /// error rather than a `SIGPIPE` (Python ignores it anyway, embedders might not).
-#[cfg(unix)] pub(crate) fn send(fd: Fd, buf: &[u8]) -> io::Result<usize> {
+#[cfg(unix)]
+pub(crate) fn send(fd: Fd, buf: &[u8]) -> io::Result<usize> {
     loop {
         // SAFETY: `buf` is a live, readable slice of exactly `buf.len()` bytes for the whole call,
         // and send(2) only reads from it.
@@ -34,7 +35,8 @@ use crate::tls::TlsSocket;
 /// Whether a socket has anything to read right now (bytes, the peer's close, or an error), from a
 /// `recv(2)` that peeks and doesn't wait. Not a zero-timeout poll(2): on macOS, polling a socket
 /// the asyncio loop's kqueue also watches cost the async pool a third of its throughput.
-#[cfg(unix)] pub(crate) fn has_input(fd: Fd) -> bool {
+#[cfg(unix)]
+pub(crate) fn has_input(fd: Fd) -> bool {
     let mut byte = 0u8;
     // SAFETY: `byte` is one live, writable byte for the whole call, and recv(2) with `MSG_PEEK`
     // writes at most `len` = 1 byte into it.
@@ -44,7 +46,8 @@ use crate::tls::TlsSocket;
 
 /// Shut both directions of a socket down, failing whatever hyper is waiting on (EOF/EPIPE) while
 /// leaving the descriptor itself for its owner to close.
-#[cfg(unix)] pub(crate) fn shutdown(fd: Fd) {
+#[cfg(unix)]
+pub(crate) fn shutdown(fd: Fd) {
     if fd >= 0 {
         // SAFETY: shutdown(2) takes no pointers; on a descriptor that is already shut down or
         // closed it only returns an error, which there is nothing to do about here.
@@ -65,7 +68,12 @@ pub(crate) trait Readiness: Unpin {
     fn wait_writable(&self, cx: &mut Context<'_>);
     /// A TLS handshake over the socket has started (`true`) or finished (`false`): until it
     /// finishes, the connection is still connecting, as far as `connect_timeout` goes.
-    fn set_handshaking(&self, handshaking: bool); #[cfg(windows)] fn write_behind(&self) -> Option<&LoopReady> { None }
+    fn set_handshaking(&self, handshaking: bool);
+    /// The loop's readiness, whose blocked sends are written behind (`io/windows.rs`).
+    #[cfg(windows)]
+    fn write_behind(&self) -> Option<&LoopReady> {
+        None
+    }
 }
 
 /// One loop-driven socket's readiness. `Cell`s, not `RefCell`s: nothing here can be borrowed
@@ -81,7 +89,10 @@ struct LoopFlags {
     /// reading it: a streamed body whose consumer is behind, with data waiting unread.
     paused: Cell<bool>,
     /// A TLS handshake is under way over the socket.
-    handshaking: Cell<bool>, #[cfg(windows)] behind: Cell<Vec<u8>>,
+    handshaking: Cell<bool>,
+    /// A blocked send's start, for the loop to write behind.
+    #[cfg(windows)]
+    behind: Cell<Vec<u8>>,
 }
 
 /// Readiness from the asyncio loop: `loop.add_reader` is registered (level-triggered) except
@@ -165,7 +176,12 @@ impl Readiness for LoopReady {
             self.writers.set(writers);
         }
     }
-    #[cfg(windows)] fn write_behind(&self) -> Option<&LoopReady> { Some(self) }
+
+    #[cfg(windows)]
+    fn write_behind(&self) -> Option<&LoopReady> {
+        Some(self)
+    }
+
     fn set_handshaking(&self, handshaking: bool) {
         self.flags.handshaking.set(handshaking);
     }
@@ -179,7 +195,9 @@ pub(crate) struct PollReady(Arc<PollFlags>);
 struct PollFlags {
     readable: AtomicBool,
     writable: AtomicBool,
-    handshaking: AtomicBool, #[cfg(windows)] close_wake: crate::sync_pool::CloseWake,
+    handshaking: AtomicBool,
+    #[cfg(windows)]
+    close_wake: crate::sync_pool::CloseWake,
 }
 
 impl PollReady {
@@ -187,7 +205,9 @@ impl PollReady {
         Self(Arc::new(PollFlags {
             readable: AtomicBool::new(false),
             writable: AtomicBool::new(true),
-            handshaking: AtomicBool::new(false), #[cfg(windows)] close_wake: crate::sync_pool::CloseWake::default(),
+            handshaking: AtomicBool::new(false),
+            #[cfg(windows)]
+            close_wake: crate::sync_pool::CloseWake::default(),
         }))
     }
 
@@ -258,7 +278,8 @@ impl<R: Readiness> Transport for PlainSocket<R> {
     }
 }
 
-#[cfg(unix)] impl<R: Readiness> hyper::rt::Read for PlainSocket<R> {
+#[cfg(unix)]
+impl<R: Readiness> hyper::rt::Read for PlainSocket<R> {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -298,7 +319,8 @@ impl<R: Readiness> Transport for PlainSocket<R> {
     }
 }
 
-#[cfg(unix)] impl<R: Readiness> hyper::rt::Write for PlainSocket<R> {
+#[cfg(unix)]
+impl<R: Readiness> hyper::rt::Write for PlainSocket<R> {
     fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         match send(self.fd, buf) {
             Ok(n) => Poll::Ready(Ok(n)),
