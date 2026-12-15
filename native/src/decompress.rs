@@ -24,9 +24,9 @@ use compression_core::util::{PartialBuffer, WriteBuffer};
 use http::header::{CONTENT_ENCODING, CONTENT_LENGTH};
 use http::{HeaderMap, HeaderValue};
 use http_body_util::BodyExt;
-use hyper::body::Incoming;
+use hyper::body::Body;
 
-use crate::error::{error_chain, Failure};
+use crate::error::Failure;
 
 /// tower-http's `WrapBody::INTERNAL_BUF_CAPACITY`: the output each read gets.
 const READ_CAPACITY: usize = 4096;
@@ -335,12 +335,12 @@ impl Decoder {
 
 /// Read and decode `body`, taking `Content-Encoding` and `Content-Length` out of `headers`
 /// first, as tower-http does once it decides to decode.
-pub(crate) async fn read(coding: Coding, headers: &mut HeaderMap, mut body: Incoming) -> Result<Bytes, Failure> {
+pub(crate) async fn read<B: Body<Data = Bytes, Error = hyper::Error> + Unpin>(coding: Coding, headers: &mut HeaderMap, mut body: B) -> Result<Bytes, Failure> {
     headers.remove(CONTENT_ENCODING);
     headers.remove(CONTENT_LENGTH);
     let mut decoder = Decoder::new(coding);
     while let Some(frame) = body.frame().await {
-        let frame = frame.map_err(|e| Failure::Transport(error_chain(&e)))?;
+        let frame = frame.map_err(|e| Failure::of_read(&e))?;
         if let Ok(data) = frame.into_data() {
             decoder.push(&data)?;
         }

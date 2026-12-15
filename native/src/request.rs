@@ -17,7 +17,9 @@
 //!    `cookie_store=True` (reqwest's `CookieService`, `cookie.rs`), then `host` where absent
 //!    (hyper-util's). hyper adds
 //!    `content-length` last. The request target is origin-form, or the whole URI when the
-//!    request goes to an HTTP proxy (`proxy.rs`).
+//!    request goes to an HTTP proxy (`proxy.rs`). Over HTTP/2 there's no `host`, and the whole
+//!    URI goes out as pseudo-headers, so an `http2=True` client makes those last two touches
+//!    only once a request starts on an HTTP/1 connection (`H1Touches`), as hyper-util makes them.
 //!
 //! A redirect's hop (`redirect.rs`) starts from step 4's headers before the jar's `cookie` and
 //! `host`, as reqwest's redirect layer copies them, and gets its own of both, and its own request
@@ -230,6 +232,38 @@ pub(crate) struct ClientConfig {
     /// An async pool's own `wake`, which a `form=` part streamed from an async iterable runs it
     /// with once a chunk has been pulled (`chunks.rs`); `None` on a sync pool.
     stream_wake: Option<Py<PyAny>>,
+    /// `http2=True`: a request's HTTP/1 touches wait until it starts (`H1Touches`).
+    pub(crate) http2: bool,
+}
+
+/// hyper-util's HTTP/1-only touches to a request (`host` where absent, and its request target),
+/// made only once an `http2=True` client's request starts on an HTTP/1 connection: an HTTP/2 one
+/// takes the absolute URI and no `host`. Kept in the request's extensions, with that URI, so a
+/// request handed back unsent from one kind of connection can start on the other.
+#[derive(Clone)]
+struct H1Touches {
+    host: Option<HeaderValue>,
+    target: Uri,
+    absolute: Uri,
+}
+
+/// An `http2=True` client's request starting on an HTTP/1 connection: its touches made.
+pub(crate) fn as_h1(request: &mut Request<RequestBody>) {
+    let Some(touches) = request.extensions().get::<H1Touches>().cloned() else { return };
+    if let Some(host) = touches.host {
+        if let Ok(Entry::Vacant(entry)) = request.headers_mut().try_entry(HOST) {
+            let _ = entry.try_insert(host);
+        }
+    }
+    *request.uri_mut() = touches.target;
+}
+
+/// An `http2=True` client's request starting on an HTTP/2 connection: its absolute URI, should an
+/// HTTP/1 one have handed it back unsent (whose `host` stays, as with hyper-util).
+pub(crate) fn as_h2(request: &mut Request<RequestBody>) {
+    if let Some(touches) = request.extensions().get::<H1Touches>() {
+        *request.uri_mut() = touches.absolute.clone();
+    }
 }
 
 enum QueryFailure {
@@ -535,7 +569,13 @@ impl ClientConfig {
             redirects: None,
             cookies: None,
             stream_wake: None,
+            http2: false,
         })
+    }
+
+    /// `http2=True` (an async pool only): touches deferred (`H1Touches`).
+    pub(crate) fn with_http2(self, http2: bool) -> Self {
+        Self { http2, ..self }
     }
 
     /// An async pool's own `wake` (see `stream_wake`), handed over once it exists.
@@ -781,7 +821,7 @@ impl ClientConfig {
             .map(|policy| Box::new(Redirect::new(policy, method.clone(), uri.clone(), headers.clone(), copy)));
         // reqwest's `CookieService`, inside the redirect layer.
         let cookies = self.cookies.as_ref().and_then(|jar| Cookies::add(jar, &uri, &mut headers));
-        let request = sendable(method, &uri, &route, headers, body, invalid_uri)?;
+        let request = sendable(method, &uri, &route, headers, body, invalid_uri, self.http2)?;
         Ok(Prepared { request, url, route, redirect, cookies })
     }
 
@@ -794,7 +834,7 @@ impl ClientConfig {
         let route = self.proxies.route(&redirect.uri)?;
         let invalid_uri = || glue.builder_error(py, format!("builder error for url ({url}): Parsed Url is not a valid Uri"));
         let cookies = self.cookies.as_ref().and_then(|jar| Cookies::add(jar, &redirect.uri, &mut headers));
-        let request = sendable(redirect.method.clone(), &redirect.uri, &route, headers, RequestBody::full(body), invalid_uri)?;
+        let request = sendable(redirect.method.clone(), &redirect.uri, &route, headers, RequestBody::full(body), invalid_uri, self.http2)?;
         Ok(Prepared { request, url, route, redirect: None, cookies })
     }
 }
@@ -817,7 +857,9 @@ fn multipart_body(form: &Bound<'_, PyAny>, wake: Option<&Py<PyAny>>, reqwest_hea
 
 /// hyper-util's last touches to a request for `uri` (absolute) along `route`: `host` where absent,
 /// then `absolute_form` to an HTTP proxy (the URI as is), else `origin_form` (the path and query
-/// alone) as the request target; `invalid_uri` if the URI can't be written that way.
+/// alone) as the request target; `invalid_uri` if the URI can't be written that way. With
+/// `defer` (`http2=True`), they're checked here, but made only once the request starts
+/// (`H1Touches`).
 fn sendable(
     method: Method,
     uri: &Uri,
@@ -825,14 +867,21 @@ fn sendable(
     mut headers: HeaderMap,
     body: RequestBody,
     invalid_uri: impl Fn() -> PyErr,
+    defer: bool,
 ) -> PyResult<Request<RequestBody>> {
+    let mut host = None;
     if let Entry::Vacant(entry) = headers.try_entry(HOST).map_err(too_many_headers)? {
-        let host = uri.host().ok_or_else(&invalid_uri)?;
-        let host = match non_default_port(uri) {
-            Some(port) => format!("{host}:{port}"),
-            None => host.to_owned(),
+        let name = uri.host().ok_or_else(&invalid_uri)?;
+        let name = match non_default_port(uri) {
+            Some(port) => format!("{name}:{port}"),
+            None => name.to_owned(),
         };
-        entry.try_insert(HeaderValue::from_str(&host).map_err(|_| invalid_uri())?).map_err(too_many_headers)?;
+        let value = HeaderValue::from_str(&name).map_err(|_| invalid_uri())?;
+        if defer {
+            host = Some(value);
+        } else {
+            entry.try_insert(value).map_err(too_many_headers)?;
+        }
     }
     let target = match uri.path_and_query() {
         _ if route.is_forward() => uri.clone(),
@@ -845,7 +894,12 @@ fn sendable(
     };
     let mut request = Request::new(body);
     *request.method_mut() = method;
-    *request.uri_mut() = target;
     *request.headers_mut() = headers;
+    if defer {
+        *request.uri_mut() = uri.clone();
+        request.extensions_mut().insert(H1Touches { host, target, absolute: uri.clone() });
+    } else {
+        *request.uri_mut() = target;
+    }
     Ok(request)
 }

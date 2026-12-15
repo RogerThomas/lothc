@@ -14,16 +14,12 @@ env:
   CARGO_PROFILE_RELEASE_LTO: "false"
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
   # Every job that runs the suite on the native transport (LOTHC_TRANSPORT=native, as
-  # `task test-native` does) leaves out these: the tests that need `http2=True`, which native
-  # refuses with NotImplementedError until HTTP/2 is ported (CLAUDE.md).
+  # `task test-native` does) leaves out these: the sync tests that need `http2=True`, which the
+  # sync native transport refuses with NotImplementedError until it speaks HTTP/2 (CLAUDE.md).
   NATIVE_DESELECT: >-
-    --deselect tests/test_client_build.py::test_http2_falls_back_to_http1_against_an_http1_only_server
     --deselect tests/test_client_build.py::test_sync_http2_falls_back_to_http1_against_an_http1_only_server
-    --deselect tests/test_tls.py::test_http2_over_tls_falls_back_to_http1_via_alpn
     --deselect tests/test_tls.py::test_sync_http2_over_tls_falls_back_to_http1_via_alpn
-    --deselect tests/test_http2.py::test_http2_true_negotiates_http2_with_a_server_that_offers_it
     --deselect tests/test_http2.py::test_sync_http2_true_negotiates_http2_with_a_server_that_offers_it
-    --deselect tests/test_http2.py::test_http2_carries_several_requests_on_one_client
 jobs:
   # Every job's rust-cache step shares one cache per OS and architecture (only pyo3 rebuilds for
   # another interpreter), saved from `main` only: a pull request's cache is invisible to every

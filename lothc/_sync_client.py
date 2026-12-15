@@ -60,6 +60,9 @@ class SyncHTTPClient:
         "OPTIONS",
     })
     _default_retry_statuses: ClassVar[frozenset[int]] = frozenset({429, 500, 502, 503, 504})
+    # Whether the native transport speaks HTTP/2 here: not yet, so `native="auto"` hands
+    # `http2=True` to pyreqwest, and `"on"` refuses it.
+    _native_http2: ClassVar[bool] = False
 
     _settings: _TransportSettings
     _transport: _SyncPyreqwestTransport | _SyncNativeTransport
@@ -228,7 +231,7 @@ class SyncHTTPClient:
         # `native=`, or the private test-only `LOTHC_TRANSPORT`, which wins over it.
         transport = (
             _SyncNativeTransport
-            if _uses_native_transport(self._settings)
+            if _uses_native_transport(self._settings, native_http2=self._native_http2)
             else _SyncPyreqwestTransport
         )
         self._transport = transport(

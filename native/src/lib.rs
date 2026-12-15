@@ -1,6 +1,6 @@
-//! `lothc._native`: lothc's own HTTP/1.1 transport, selected with `native=` (see
-//! `lothc/_transport_native.py`'s `_NativeTransport`). hyper's low-level `client::conn::http1`, after
-//! fastpg's design: no tokio and no I/O thread. The async `Pool` runs on the asyncio loop's thread
+//! `lothc._native`: lothc's own HTTP transport, selected with `native=` (see
+//! `lothc/_transport_native.py`'s `_NativeTransport`). hyper's low-level `client::conn::http1` (and
+//! `http2`, for an async client with `http2=True`), after fastpg's design: no tokio and no I/O thread. The async `Pool` runs on the asyncio loop's thread
 //! over sockets the loop watches; the `SyncPool` drives the same futures on the calling thread.
 //!
 //! Requests are built exactly as lothc's pyreqwest path builds them (`request.rs`), and what a
@@ -15,6 +15,7 @@
 //! - `response`: one exchange (`fetch`) and its result as lothc's `Response` or exception;
 //! - `decompress`: `Accept-Encoding` and gzip/deflate/br/zstd response bodies, as reqwest's;
 //! - `stream`: a streamed response body, read (and decoded) as it arrives;
+//! - `h2conn`: HTTP/2 for an async pool with `http2=True`, as hyper runs it for reqwest;
 //! - `pool`/`sync_pool`: connection pooling, timeouts and cancellation;
 //! - `idle`: when an idle connection may be reused, as reqwest's pool decides it;
 //! - `limit`: `max_connections`/`pool_timeout`, the slots pyreqwest gives a client's requests;
@@ -38,6 +39,8 @@ mod cookie;
 mod decompress;
 #[cfg(unix)]
 mod error;
+#[cfg(unix)]
+mod h2conn;
 #[cfg(unix)]
 mod headers;
 #[cfg(unix)]

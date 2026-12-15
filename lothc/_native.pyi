@@ -1,5 +1,6 @@
-"""The compiled `lothc._native` extension (native/src/): lothc's own HTTP/1.1 transport, hyper's
-client driven from the asyncio loop (`Pool`) or the calling thread (`SyncPool`). Used only by
+"""The compiled `lothc._native` extension (native/src/): lothc's own HTTP transport, hyper's
+client driven from the asyncio loop (`Pool`, HTTP/1.1 and HTTP/2) or the calling thread
+(`SyncPool`, HTTP/1.1). Used only by
 `_NativeTransport`/`_SyncNativeTransport` in `lothc/_transport_native.py`, selected by
 `native=` on either client (`_uses_native_transport`).
 
@@ -50,6 +51,8 @@ class _Glue(Protocol):
     def builder_error(self) -> Callable[[str], HTTPTransportError]: ...
     @property
     def decode_error(self) -> Callable[[str], HTTPConnectionError]: ...
+    @property
+    def request_error(self) -> Callable[[str], HTTPConnectionError]: ...
     @property
     def decode_failure(self) -> Callable[..., BaseException]: ...
 
@@ -214,6 +217,7 @@ class Pool:
         min_tls_version: str | None,
         max_tls_version: str | None,
         danger_accept_invalid_certs: bool,
+        http2: bool,
         timeout: timedelta | None,
         pool_idle_timeout: timedelta | None,
         pool_max_idle_per_host: int | None,
@@ -242,7 +246,8 @@ class Pool:
         With `follow_redirects`, a request follows up to `max_redirects` (reqwest's 10 if `None`)
         as reqwest does, within its one timeout; a negative `max_redirects` raises
         `OverflowError` even without, as pyreqwest's builder does. With `cookie_store`, the pool
-        keeps a cookie jar, empty at first, as reqwest's `cookie_store(true)` does."""
+        keeps a cookie jar, empty at first, as reqwest's `cookie_store(true)` does. With `http2`,
+        it offers HTTP/2 over TLS (ALPN), as reqwest's `.http2(true)` does."""
 
     def set_callbacks(
         self,

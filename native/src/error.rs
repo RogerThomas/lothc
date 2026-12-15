@@ -41,6 +41,65 @@ pub(crate) enum Failure {
     /// A streamed `form=` part's iterator raised it (`chunks.rs`): raised as it was, as
     /// pyreqwest re-raises an exception from a body stream.
     Raised(PyErr),
+    /// An HTTP/2 failure whose causes say it timed out (`h2_failure`): `HTTPTimeoutError`, with
+    /// the causes as its message, as pyreqwest's timeout classes are.
+    TimedOut(String),
+    /// An HTTP/2 failure no connection pattern matches (`h2_failure`), as a `RST_STREAM` from the
+    /// server: `HTTPConnectionError`, but not retried, as pyreqwest's bare `RequestError` isn't.
+    Request(String),
+    /// The server refused an HTTP/2 request without processing it (GOAWAY `NO_ERROR` or
+    /// `REFUSED_STREAM`), and this copy of it can be sent again, as reqwest's default retry policy
+    /// resends one (`h2conn.rs`). `goaway`: on a connection that is going away.
+    Refused { request: Box<Request<RequestBody>>, goaway: bool },
+}
+
+/// pyreqwest's patterns for a connection error and a timeout (`CONNECTION_ERROR_PATTERN` and
+/// `TIMEOUT_ERROR_PATTERN` in its `exceptions/utils.rs`), matched case-insensitively against each
+/// cause on its own; `connection(.*) closed` is the one that isn't a plain substring.
+pub(crate) const CONNECTION_PATTERNS: [&str; 13] = [
+    "connection error",
+    "connection refused",
+    "connection reset",
+    "connection aborted",
+    "host unreachable",
+    "network unreachable",
+    "not connected",
+    "address in use",
+    "address not available",
+    "network down",
+    "broken pipe",
+    "unexpected end of file",
+    "unexpected eof",
+];
+pub(crate) const TIMEOUT_PATTERNS: [&str; 2] = ["timed out", "timeout"];
+
+/// `error`, then each of its causes in turn.
+fn causes<'a>(error: &'a (dyn Error + 'static)) -> impl Iterator<Item = &'a (dyn Error + 'static)> {
+    std::iter::successors(Some(error), |&cause: &&'a (dyn Error + 'static)| cause.source())
+}
+
+fn is_connection_cause(cause: &str) -> bool {
+    let closed = cause.find("connection").is_some_and(|at| cause[at + "connection".len()..].contains(" closed"));
+    closed || CONNECTION_PATTERNS.iter().any(|pattern| cause.contains(pattern))
+}
+
+/// An HTTP/2 failure (one with an `h2::Error` among its causes) as pyreqwest classifies it: a
+/// timeout if a cause says so, a connection error (retried) if one matches its connection
+/// patterns, else a request error (not retried). `None` for any other failure, which keeps
+/// native's own classification.
+fn h2_failure(error: &(dyn Error + 'static)) -> Option<Failure> {
+    if !causes(error).any(|cause| cause.is::<h2::Error>()) {
+        return None;
+    }
+    let lowered: Vec<String> = causes(error).map(|cause| cause.to_string().to_lowercase()).collect();
+    let message = error_chain(error);
+    if lowered.iter().any(|cause| TIMEOUT_PATTERNS.iter().any(|pattern| cause.contains(pattern))) {
+        Some(Failure::TimedOut(message))
+    } else if lowered.iter().any(|cause| is_connection_cause(cause)) {
+        Some(Failure::Transport(message))
+    } else {
+        Some(Failure::Request(message))
+    }
 }
 
 impl Failure {
@@ -49,8 +108,14 @@ impl Failure {
     pub(crate) fn of_hyper(error: &hyper::Error) -> Self {
         match raised(error) {
             Some(error) => Self::Raised(error),
-            None => Self::Transport(error_chain(error)),
+            None => Self::of_read(error),
         }
+    }
+
+    /// A response body that failed partway, or any other failure from hyper: classified as
+    /// pyreqwest classifies an HTTP/2 one (`h2_failure`), else `Transport`.
+    pub(crate) fn of_read(error: &hyper::Error) -> Self {
+        h2_failure(error).unwrap_or_else(|| Self::Transport(error_chain(error)))
     }
 
     /// Whether the connection is still good after this failure: a redirect that wasn't followed

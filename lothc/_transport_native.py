@@ -94,8 +94,8 @@ from ._types import (
 
 
 def _reject_unported_settings(settings: _TransportSettings) -> None:
-    """Refuse, at construction, any setting the native transport doesn't implement yet, rather
-    than silently behaving differently from the pyreqwest transport."""
+    """Refuse, at construction, any setting the sync native transport doesn't implement yet,
+    rather than silently behaving differently from the pyreqwest transport."""
     unported = {
         "http2": settings.http2,
     }
@@ -297,8 +297,14 @@ class _NativeBuilderError(ValueError):
 
 class _NativeDecodeError(Exception):
     """The `__cause__` of the `HTTPConnectionError` the native transport raises for a body that
-    arrived whole but couldn't be decompressed, as pyreqwest's is its `DecodeError`: the one
-    connection failure a retry can't fix, so the retry loop leaves it be (`_native_retryable`)."""
+    arrived whole but couldn't be decompressed, as pyreqwest's is its `DecodeError`: a connection
+    failure a retry can't fix, so the retry loop leaves it be (`_native_retryable`)."""
+
+
+class _NativeRequestError(Exception):
+    """The `__cause__` of the `HTTPConnectionError` the native transport raises for an HTTP/2
+    failure that none of pyreqwest's connection patterns match (a stream the server reset), as
+    pyreqwest raises its bare `RequestError` for one: not retried (`_native_retryable`)."""
 
 
 def _native_builder_error(message: str) -> HTTPTransportError:
@@ -310,6 +316,12 @@ def _native_builder_error(message: str) -> HTTPTransportError:
 def _native_decode_error(message: str) -> HTTPConnectionError:
     error = HTTPConnectionError(message)
     error.__cause__ = _NativeDecodeError(message)
+    return error
+
+
+def _native_request_error(message: str) -> HTTPConnectionError:
+    error = HTTPConnectionError(message)
+    error.__cause__ = _NativeRequestError(message)
     return error
 
 
@@ -332,12 +344,13 @@ def _native_decode_failure(
 def _native_retryable(error: HTTPTransportError) -> bool:
     """`_is_retryable_send_error` for the native transport's exceptions (`_retried`'s
     `retryable`): a timeout or a failed
-    connection (a body cut off partway included), but not a body that couldn't be decompressed,
-    and none of the plain `HTTPTransportError`s (a redirect that can't be followed, a request that
-    can't be built), which the pyreqwest transport doesn't retry either (`_pyreqwest_retryable`)."""
+    connection (a body cut off partway included), but not a body that couldn't be decompressed or
+    an HTTP/2 stream the server reset, and none of the plain `HTTPTransportError`s (a redirect
+    that can't be followed, a request that can't be built), which the pyreqwest transport doesn't
+    retry either (`_pyreqwest_retryable`)."""
     if not isinstance(error, (HTTPConnectionError, HTTPTimeoutError)):
         return False
-    return not isinstance(error.__cause__, _NativeDecodeError)
+    return not isinstance(error.__cause__, (_NativeDecodeError, _NativeRequestError))
 
 
 @dataclass(slots=True)
@@ -357,6 +370,7 @@ class _NativeGlue:
     transport_error: type[HTTPTransportError]
     builder_error: Callable[[str], HTTPTransportError]
     decode_error: Callable[[str], HTTPConnectionError]
+    request_error: Callable[[str], HTTPConnectionError]
     decode_failure: Callable[..., BaseException]
 
 
@@ -374,6 +388,7 @@ def _native_glue() -> _NativeGlue:
         HTTPTransportError,
         _native_builder_error,
         _native_decode_error,
+        _native_request_error,
         _native_decode_failure,
     )
 
@@ -1040,8 +1055,8 @@ class _SyncNativeStreamSource:  # pylint: disable=too-many-instance-attributes
 @dataclass(slots=True, eq=False, repr=False)
 class _NativeTransport:  # pylint: disable=too-many-instance-attributes
     """`HTTPClient`'s native transport, selected by `native=` (`_uses_native_transport`) when a
-    client is constructed: lothc's own HTTP/1.1 client in `lothc._native` (hyper on the asyncio
-    loop's thread, no tokio, see `native/src/pool.rs`), behind the same seam as
+    client is constructed: lothc's own HTTP/1.1 and HTTP/2 client in `lothc._native` (hyper on
+    the asyncio loop's thread, no tokio, see `native/src/pool.rs`), behind the same seam as
     `_PyreqwestTransport`.
 
     Requests are built the way the pyreqwest transport builds them, byte for byte, and results
@@ -1050,9 +1065,7 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
     implementation (`_streaming.py`, `_sse.py`), fed by `_NativeStreamSource`. Redirects are
     followed natively, inside each exchange, as reqwest follows them inside `send()`; retries and
     re-authentication run here around the exchanges, as pyreqwest's middleware runs around
-    `send()`. Anything not ported yet is a `NotImplementedError` naming it, never a silent
-    difference: unported client settings at construction (`_reject_unported_settings`). See
-    `_SyncNativeTransport` for the sync mirror.
+    `send()`. See `_SyncNativeTransport` for the sync mirror.
 
     `repr=False`: a generated repr would print the bearer token or basic-auth password.
     """
@@ -1089,7 +1102,6 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
     _connections: _LoopConnections | None = _dataclass_field(default=None, init=False)
 
     def __post_init__(self) -> None:
-        _reject_unported_settings(self._settings)
         self._static_auth = _static_authorization(self._bearer_token, self._basic_auth)
         self._reauth = (
             self._bearer_auth if isinstance(self._bearer_auth, _InvalidatableAuth) else None
@@ -1352,6 +1364,7 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
                 settings.min_tls_version,
                 settings.max_tls_version,
                 settings.danger_accept_invalid_certs,
+                settings.http2,
                 total_timeout,
                 _native_idle_timeout(settings),
                 settings.pool_max_idle_per_host,
@@ -1715,7 +1728,8 @@ class _SyncNativeTransport:
     implementation (`_streaming.py`, `_sse.py`), fed by `_SyncNativeStreamSource`. Redirects,
     retries and re-authentication as `_NativeTransport`. Anything not ported yet is a
     `NotImplementedError` naming it, never a silent difference: unported client settings at
-    construction (`_reject_unported_settings`). See `_NativeTransport` for the async mirror.
+    construction (`_reject_unported_settings`), which `http2=True` still is here. See
+    `_NativeTransport` for the async mirror.
 
     `repr=False`: a generated repr would print the bearer token or basic-auth password.
     """

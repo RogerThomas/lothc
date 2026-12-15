@@ -245,9 +245,8 @@ fn sized_body(boundary: &str, parts: Vec<(Vec<u8>, Value)>) -> RequestBody {
     pending.extend_from_slice(b"--");
     pending.extend_from_slice(boundary);
     pending.extend_from_slice(b"--\r\n");
-    if segments.is_empty() {
-        return RequestBody::full(pending.freeze());
-    }
+    // A segment even when it's the whole body: reqwest streams any form with parts, so it's
+    // never a body to copy and send again (`h2conn::resend_copy`).
     segments.push_back(Segment::Bytes(pending.freeze()));
     RequestBody::Segments(Segments::new(segments))
 }
