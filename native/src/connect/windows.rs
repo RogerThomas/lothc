@@ -2,7 +2,7 @@
 //! interval, but no probe count (`ka_with_retries` is a no-op on Windows).
 use std::io;
 use std::os::windows::io::{AsRawSocket, BorrowedSocket};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use socket2::{SockAddr, SockRef, Socket};
 use windows_sys::Win32::Networking::WinSock::{select, FD_SET, SOCKET, SOCKET_ERROR, TIMEVAL};
@@ -48,4 +48,30 @@ fn wait_connected(socket: &Socket, timeout: Duration) -> io::Result<()> {
         _ if writable.fd_count == 1 => Ok(()),
         _ => Err(socket.take_error()?.unwrap_or_else(|| io::Error::other("tcp connect error"))),
     }
+}
+
+/// Wait until `wake_at` for any of `sockets`' connects to end, with `select` as
+/// `connect_timeout` waits (at most 64 sockets): whether each has.
+pub(super) fn wait_connecting(sockets: &[&Socket], wake_at: Option<Instant>) -> io::Result<Vec<bool>> {
+    let mut watched = FD_SET { fd_count: 0, fd_array: [0; 64] };
+    for (slot, socket) in watched.fd_array.iter_mut().zip(sockets) {
+        *slot = socket.as_raw_socket() as SOCKET;
+        watched.fd_count += 1;
+    }
+    let (mut writable, mut failed) = (watched, watched);
+    let timeout = wake_at.map(|wake_at| {
+        let left = wake_at.saturating_duration_since(Instant::now());
+        TIMEVAL { tv_sec: i32::try_from(left.as_secs()).unwrap_or(i32::MAX), tv_usec: left.subsec_micros().cast_signed() }
+    });
+    let timeout = timeout.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
+    // SAFETY: both sets are live for the whole call, each holding the `fd_count` sockets it says,
+    // and `timeout` is null (wait for ever) or points at a live `TIMEVAL`; Winsock ignores `nfds`.
+    if unsafe { select(1, std::ptr::null_mut(), &raw mut writable, &raw mut failed, timeout) } == SOCKET_ERROR {
+        return Err(io::Error::last_os_error());
+    }
+    let ended = |socket: &&Socket| {
+        let raw = socket.as_raw_socket() as SOCKET;
+        [&writable, &failed].iter().any(|set| set.fd_array[..set.fd_count as usize].contains(&raw))
+    };
+    Ok(sockets.iter().map(ended).collect())
 }

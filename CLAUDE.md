@@ -171,8 +171,7 @@ or editing Python here.
   - A request cancelled while waiting for a `max_connections` slot leaves the queue and is never
     sent, deliberately (decided 2026-11-11): pyreqwest still sends it, so a caller who saw the
     cancel and retried a POST would submit it twice.
-  - Addresses are tried in order (no happy eyeballs), and an async client is bound to the loop
-    that opened it.
+  - An async client is bound to the loop that opened it.
   - A streamed `form=` part's plain iterator is pulled on the loop thread (pyreqwest: a tokio
     thread), and a cancel mid-upload sends `CancelledError` into an async generator (pyreqwest
     leaves it pending).
@@ -180,10 +179,6 @@ or editing Python here.
     the URL, so a URL containing e.g. "timeout" doesn't turn it into a timeout.
   - On Windows' proactor loop, each open connection holds a pending task (`lothc-read`), which
     `asyncio.all_tasks()` lists.
-  - Windows takes 2s to refuse a loopback connect, so with addresses tried in order, `localhost`
-    (`::1` first) on a server listening on IPv4 only costs each new connection 2s, where
-    pyreqwest's happy eyeballs moves on after 0.3s. CI's Windows native run takes twice as long
-    for it.
 - **Redirects run in Rust; retries and re-auth in Python.** A hop's headers must be reqwest's,
   in reqwest's order, which only the same Rust calls produce. Retries wrap the whole redirect
   chain, on both transports.

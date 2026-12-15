@@ -5,8 +5,9 @@ gets the loop through a `_WindowsLoop` (`_native_pool_loop`).
 
 Each socket is set up as `native/src/connect.rs` describes (reqwest's connector): `resolve=`'s
 addresses arrive from the pool, `local_address` is bound before connecting and limits the
-addresses tried to its family, and each attempt gets its share of `connect_timeout`. The pool
-sets keepalive once a socket is connected, and enforces `connect_timeout` as a whole.
+addresses tried to its family, each attempt gets its share of `connect_timeout`, and with
+addresses of both families they race (happy eyeballs). The pool sets keepalive once a socket is
+connected, and enforces `connect_timeout` as a whole.
 """
 
 import asyncio
@@ -23,23 +24,27 @@ from ._native import Pool as _NativePool
 from ._native_windows import _ProactorLoop, _WindowsLoop
 
 type _Address = tuple[int, tuple[Any, ...]]
+# An address to try (its family and socket address) and its share of `connect_timeout`.
+type _Attempt = tuple[int, tuple[Any, ...], float | None]
 # The loop an async native pool runs on: the running loop, or on Windows a `_WindowsLoop` over it.
 type _PoolLoop = asyncio.AbstractEventLoop | _WindowsLoop
 
 
 def _connect_attempts(
     addresses: list[_Address], local: IPv4Address | IPv6Address | None, timeout: float | None
-) -> list[tuple[int, tuple[Any, ...], float | None]]:
-    """The addresses to try, in order, each with its own connect timeout, as hyper-util's
-    `ConnectingTcp` orders them (`connect.rs`'s `attempts`): `local`'s family only, if there is a
-    local address, else the first address's family first, then the other; each family's addresses
-    share `timeout` equally.
+) -> tuple[list[_Attempt], list[_Attempt]]:
+    """The addresses to try, each with its own connect timeout, as hyper-util's `ConnectingTcp`
+    splits them (`connect.rs`'s `attempts`): the preferred family (`local`'s only, if there is a
+    local address, else the first address's) and the fallback (the other), each in order; each
+    family's addresses share `timeout` equally.
 
     >>> v4, v6 = (socket.AF_INET, ("127.0.0.1", 80)), (socket.AF_INET6, ("::1", 80))
-    >>> [(address[0], share) for _, address, share in _connect_attempts([v6, v4, v6], None, 1.0)]
-    [('::1', 0.5), ('::1', 0.5), ('127.0.0.1', 1.0)]
-    >>> [address[0] for _, address, _ in _connect_attempts([v6, v4], ip_address("10.0.0.1"), None)]
-    ['127.0.0.1']
+    >>> [[(address[0], share) for _, address, share in family]
+    ...     for family in _connect_attempts([v6, v4, v6], None, 1.0)]
+    [[('::1', 0.5), ('::1', 0.5)], [('127.0.0.1', 1.0)]]
+    >>> [[address[0] for _, address, _ in family]
+    ...     for family in _connect_attempts([v6, v4], ip_address("10.0.0.1"), None)]
+    [['127.0.0.1'], []]
     """
     if local is not None:
         local_family = socket.AF_INET6 if local.version == 6 else socket.AF_INET
@@ -49,11 +54,14 @@ def _connect_attempts(
         first = addresses[0][0] if addresses else socket.AF_INET
         preferred = [address for address in addresses if address[0] == first]
         fallback = [address for address in addresses if address[0] != first]
-    return [
-        (family, sockaddr, None if timeout is None else timeout / len(group))
+    preferred_attempts, fallback_attempts = (
+        [
+            (family, sockaddr, None if timeout is None else timeout / len(group))
+            for family, sockaddr in group
+        ]
         for group in (preferred, fallback)
-        for family, sockaddr in group
-    ]
+    )
+    return preferred_attempts, fallback_attempts
 
 
 def _bound_socket(family: int, local: IPv4Address | IPv6Address | None) -> socket.socket:
@@ -128,21 +136,75 @@ class _Target:
     connect_timeout: float | None
 
 
-async def _open_socket(event_loop: _PoolLoop, target: _Target) -> socket.socket:
-    """A connected socket to `target`, trying each address in turn. A socket that can't be set up
-    (its bind fails) ends it at once, as in hyper-util; a failed connect moves on to the next
-    address, and the first failure is the one raised."""
-    addresses = await _socket_addresses(event_loop, target.host, target.port, target.overrides)
+async def _connect_family(
+    event_loop: _PoolLoop, attempts: list[_Attempt], local: IPv4Address | IPv6Address | None
+) -> socket.socket:
+    """A connected socket to one family's addresses, trying each in turn, as hyper-util's
+    `ConnectingTcpRemote`. A socket that can't be set up (its bind fails) ends it at once; a
+    failed connect moves on to the next address, and the first failure is the one raised."""
     first_error: OSError | None = None
-    for family, address, timeout in _connect_attempts(
-        addresses, target.local, target.connect_timeout
-    ):
-        sock = _bound_socket(family, target.local)
+    for family, address, timeout in attempts:
+        sock = _bound_socket(family, local)
         try:
             return await _connect_socket(event_loop, sock, address, timeout)
         except OSError as error:
             first_error = first_error or error
     raise first_error or OSError("tcp connect error: Network unreachable")
+
+
+def _close_unused(tasks: list[asyncio.Task[socket.socket]], used: socket.socket | None) -> None:
+    """Cancel each of `tasks` still connecting (it closes its own socket), and close the socket of
+    any that connected but lost."""
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+        elif not task.cancelled() and task.exception() is None and task.result() is not used:
+            task.result().close()
+
+
+async def _race_families(
+    event_loop: _PoolLoop,
+    preferred: list[_Attempt],
+    fallback: list[_Attempt],
+    local: IPv4Address | IPv6Address | None,
+) -> socket.socket:
+    """Happy eyeballs (`connect.rs` has hyper-util's rules): `preferred`, and `fallback` from 300ms
+    on or once `preferred` has failed, until one connects. If both fail, the family that failed
+    last raises its error, the fallback on a tie."""
+    tasks = [asyncio.create_task(_connect_family(event_loop, preferred, local))]
+    winner: socket.socket | None = None
+    try:
+        done, pending = await asyncio.wait(tasks, timeout=0.3)
+        if done and tasks[0].exception() is None:
+            winner = tasks[0].result()
+            return winner
+        tasks.append(asyncio.create_task(_connect_family(event_loop, fallback, local)))
+        pending.add(tasks[1])
+        error: BaseException | None = None
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            # In order, the preferred first, so on a tie the fallback's error is the one kept.
+            for task in tasks:
+                if task not in done:
+                    continue
+                failure = task.exception()
+                if failure is None:
+                    winner = task.result()
+                    return winner
+                error = failure
+        raise error or OSError("tcp connect error: Network unreachable")
+    finally:
+        _close_unused(tasks, winner)
+
+
+async def _open_socket(event_loop: _PoolLoop, target: _Target) -> socket.socket:
+    """A connected socket to `target`: one family's addresses in turn, or with both families,
+    happy eyeballs."""
+    addresses = await _socket_addresses(event_loop, target.host, target.port, target.overrides)
+    preferred, fallback = _connect_attempts(addresses, target.local, target.connect_timeout)
+    if not fallback:
+        return await _connect_family(event_loop, preferred, target.local)
+    return await _race_families(event_loop, preferred, fallback, target.local)
 
 
 async def _open_connection_socket(

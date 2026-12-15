@@ -48,6 +48,37 @@ def _silent_port() -> Generator[int]:
         yield listener.getsockname()[1]
 
 
+def _fill_backlog(port: int) -> list[socket.socket]:
+    """Connect to `[::1]:port` until a connect hangs: the listener's backlog is full, so the
+    kernel drops (or, on Windows, is slow to refuse) every connect after it."""
+    fillers: list[socket.socket] = []
+    for _ in range(64):
+        filler = socket.socket(socket.AF_INET6)
+        fillers.append(filler)
+        filler.settimeout(0.2)
+        try:
+            filler.connect(("::1", port))
+        except TimeoutError:
+            return fillers
+    raise RuntimeError(f"[::1]:{port} never stopped taking connects")
+
+
+@pytest.fixture(name="ipv6_hangs_port")
+def _ipv6_hangs_port(base_url: str) -> Generator[int]:
+    """The test server's port, where `localhost` resolves to `::1` first, and a connect to
+    `[::1]` there hangs while `127.0.0.1` answers."""
+    port = _port(base_url)
+    if socket.getaddrinfo("localhost", port, type=socket.SOCK_STREAM)[0][0] != socket.AF_INET6:
+        pytest.skip("localhost doesn't resolve to ::1 first here")
+    with socket.socket(socket.AF_INET6) as listener:
+        listener.bind(("::1", port))
+        listener.listen(1)
+        fillers = _fill_backlog(port)
+        yield port
+        for filler in fillers:
+            filler.close()
+
+
 @pytest.fixture(scope="module", name="lothc_test_https_port")
 def _lothc_test_https_port(tls_ca: trustme.CA) -> Generator[int]:
     """An HTTPS server whose certificate names only `lothc.test`."""
@@ -237,6 +268,29 @@ async def test_local_address_only_tries_addresses_of_its_own_family(base_url: st
 def test_sync_local_address_only_tries_addresses_of_its_own_family(base_url: str) -> None:
     with SyncHTTPClient(local_address="::1") as client, pytest.raises(HTTPConnectionError):
         client.get(f"http://localhost:{_port(base_url)}/items/7")
+
+
+# --- happy eyeballs ---------------------------------------------------------------------------
+# reqwest races the other family 0.3s after the first one, where trying `::1` until its connect
+# timeout ran out would take 5s.
+
+
+async def test_a_hanging_ipv6_connect_falls_back_to_ipv4(ipv6_hangs_port: int) -> None:
+    async with HTTPClient(connect_timeout=5) as client:
+        started = time.monotonic()
+        result = await client.get(f"http://localhost:{ipv6_hangs_port}/items/7", into=dict)
+
+    assert result.data == {"id": 7, "name": "item-7"}
+    assert 0.25 <= time.monotonic() - started < 2.5
+
+
+def test_sync_a_hanging_ipv6_connect_falls_back_to_ipv4(ipv6_hangs_port: int) -> None:
+    with SyncHTTPClient(connect_timeout=5) as client:
+        started = time.monotonic()
+        result = client.get(f"http://localhost:{ipv6_hangs_port}/items/7", into=dict)
+
+    assert result.data == {"id": 7, "name": "item-7"}
+    assert 0.25 <= time.monotonic() - started < 2.5
 
 
 # --- tcp_keepalive= ---------------------------------------------------------------------------
