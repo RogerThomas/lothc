@@ -136,19 +136,16 @@ jobs:
       - if: runner.os == 'macOS'
         run: sudo sysctl -w kern.timer.coalescing_enabled=0
       # Forced, since `native="auto"` would put most clients on native.
-      - run: uv run --no-sync pytest tests --durations=40
+      - run: uv run --no-sync pytest tests
         env:
           LOTHC_TRANSPORT: pyreqwest
       # Even after a failure on pyreqwest, so each transport's result shows. bash, since
       # PowerShell (Windows' default) doesn't split $NATIVE_DESELECT into arguments.
       - if: ${{ !cancelled() }}
         shell: bash
-        run: uv run --no-sync pytest tests $NATIVE_DESELECT --durations=40
+        run: uv run --no-sync pytest tests $NATIVE_DESELECT
         env:
           LOTHC_TRANSPORT: native
-      # Temporary: each transport's cost per request on this runner.
-      - if: ${{ !cancelled() && runner.os == 'Windows' }}
-        run: uv run --no-sync yeet ./scripts/transport_timing.py
 
   # pydantic and msgspec are optional extras, but the `test` job above always has both installed,
   # so a stray unguarded import of either would pass CI and then crash `import lothc` for anyone
