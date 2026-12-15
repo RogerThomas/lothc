@@ -38,7 +38,7 @@ echo "::endgroup::"
 
 echo "::group::Training"
 uv venv --quiet --python "$python" "$work/venv"
-uv pip install --quiet --python "$work/venv" "$work"/instrumented/*.whl msgspec yeetr
+uv pip install --quiet --python "$work/venv" "$work"/instrumented/*.whl msgspec yeetr h2==4.4.1
 # Any GIL-enabled interpreter: trustme's cryptography has no free-threaded 3.15 wheel.
 uv run --quiet --isolated --no-project --python 3.13 --with trustme --with yeetr \
   yeet ./scripts/pgo_certs.py "$work/certs"

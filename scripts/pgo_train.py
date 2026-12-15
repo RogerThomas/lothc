@@ -1,8 +1,8 @@
 #!yeet
 """The PGO training workload for `lothc._native`, which `scripts/build_wheel.sh` runs on an
 instrumented wheel: the paths requests take through the native transport, async and sync, over
-HTTP and HTTPS, against `tests/_server.py`'s server. Error paths too, since PGO makes whatever
-training never ran slower.
+HTTP and HTTPS, against `tests/_server.py`'s server, and async over HTTP/2 against
+`tests/_h2_server.py`'s. Error paths too, since PGO makes whatever training never ran slower.
 
 `certs` is the directory `scripts/pgo_certs.py` wrote; `requests` scales the hot path, which
 dominates the profile as it dominates real use.
@@ -42,10 +42,18 @@ class _Item(Struct):
     name: str
 
 
+class _Echo(Struct):
+    """`tests/_h2_server.py`'s answer to a plain request."""
+
+    method: str
+    path: str
+
+
 @dataclass(slots=True)
 class _Targets:
     http: str
     https: str
+    http2: str
     ca_pem: bytes
     scratch: Path
     # How often each path off the hot one runs: enough that none is left untrained.
@@ -88,20 +96,27 @@ class _TLSServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-def _test_server_module() -> ModuleType:
+def _test_server_module(name: str) -> ModuleType:
+    """`tests/<name>.py`, registered under `name`, so `_h2_server.py`'s bare
+    `from _server import ...` finds the one already loaded."""
     spec = importlib.util.spec_from_file_location(
-        "_server", Path(__file__).parent.parent / "tests" / "_server.py"
+        name, Path(__file__).parent.parent / "tests" / f"{name}.py"
     )
     if spec is None or spec.loader is None:
-        raise ImportError("tests/_server.py not found")
+        raise ImportError(f"tests/{name}.py not found")
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
 
 @contextmanager
 def _serve(certs: Path, rounds: int) -> Generator[_Targets]:
-    module = _test_server_module()
+    module = _test_server_module("_server")
+    serve_http2 = cast(
+        Callable[[ssl.SSLContext], AbstractContextManager[str]],
+        _test_server_module("_h2_server").serve_http2,
+    )
     handler = cast(type[BaseHTTPRequestHandler], module.TestAppHandler)
     # Without it, Linux holds each response body back ~40ms, until the client's delayed ACK of
     # the headers (Nagle's algorithm): 25 requests a second. Real servers set it too.
@@ -113,15 +128,20 @@ def _serve(certs: Path, rounds: int) -> Generator[_Targets]:
     )
     context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     context.load_cert_chain(certs / "server.pem")
+    # One of its own: `serve_http2` offers `h2` on the context it's given.
+    http2_context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    http2_context.load_cert_chain(certs / "server.pem")
     with (
         serve_in_background(make_server()) as http,
         serve_in_background(_TLSServer(handler, context)) as https,
+        serve_http2(http2_context) as http2,
         TemporaryDirectory() as scratch,
     ):
         yield _Targets(
             f"http://127.0.0.1:{http.server_port}/",
             # The name the certificate is verified against, as in the tests.
             f"https://localhost:{https.server_port}/",
+            http2,
             (certs / "ca.pem").read_bytes(),
             Path(scratch),
             rounds,
@@ -236,6 +256,68 @@ async def _async_untrusted(targets: _Targets) -> None:
                 _ = await client.get("items/1")
 
 
+async def _http2_requests(client: HTTPClient, count: int) -> None:
+    for i in range(count):
+        echo = (await client.get(f"items/{i}", into=_Echo)).data
+        _ = await client.get("items", params={"q": echo.path, "page": i}, into=dict)
+        _ = await client.post("items", json={"id": i, "name": echo.method}, into=_Echo)
+        response = await client.get("echo-headers", headers={"x-request": echo.method}, into=dict)
+        _ = response.headers["content-type"]
+
+
+async def _http2_other_requests(client: HTTPClient, targets: _Targets) -> None:
+    """`tests/_h2_server.py` serves no large or compressed body, so streaming reads its small
+    one, and no HEAD: it answers one with a body, which is a protocol error."""
+    for _ in range(targets.rounds):
+        _ = await client.put("items/1", json={"name": "name"}, into=dict)
+        _ = await client.patch("items/1", json={"name": "name"}, into=dict)
+        _ = await client.delete("items/1", into=dict)
+        _ = await client.options("items")
+        _ = await client.post("echo-body", data={"a": "1", "b": ["2", "3"]}, into=dict)
+        _ = await client.post("echo-body", content=b"content", into=_Echo)
+        _ = await client.post("upload", form={"field": "value", "file": ("a.txt", b"a")})
+        _ = await client.get("redirect", into=_Echo)
+        _ = [chunk async for chunk in client.stream_get("items/1")]
+        _ = await client.download("items/1", targets.scratch / "h2")
+        chunks = client.stream_get("open-body")
+        _ = await anext(chunks)
+        await chunks.aclose()
+
+
+async def _http2_errors(client: HTTPClient, targets: _Targets) -> None:
+    """What an HTTP/2 server can send back: a refused stream or GOAWAY is sent again, an error
+    GOAWAY retried, a reset stream not. Every GOAWAY costs a new connection."""
+    for _ in range(targets.rounds):
+        for path in ("refuse", "goaway"):
+            _ = await client.post(f"{path}/{_key()}", content=b"content", into=dict)
+        with suppress(HTTPConnectionError):
+            _ = await client.post(f"refuse/{_key()}", form={"field": "field"})
+        with suppress(HTTPConnectionError):
+            _ = await client.get(f"reset/{_key()}", max_retries=2)
+        with suppress(HTTPConnectionError):
+            _ = await client.get(f"goaway-error/{_key()}", max_retries=1)
+        with suppress(HTTPTimeoutError):
+            _ = await client.get(f"goaway-timeout/{_key()}")
+        with suppress(HTTPTimeoutError):
+            _ = await client.get("slow", timeout=0.005)
+        with suppress(TimeoutError):
+            _ = await asyncio.wait_for(client.get("slow"), 0.005)
+
+
+async def _async_http2(targets: _Targets, requests: int) -> None:
+    async with HTTPClient(
+        base_url=targets.http2,
+        http2=True,
+        root_certificates=[targets.ca_pem],
+        native="on",
+    ) as client:
+        # Concurrent requests share one connection's streams; an eighth of HTTP/1's hot path,
+        # as HTTP/2 is the rarer protocol.
+        await asyncio.gather(*(_http2_requests(client, requests // 64) for _ in range(8)))
+        await _http2_other_requests(client, targets)
+        await _http2_errors(client, targets)
+
+
 async def _train_async(targets: _Targets, requests: int) -> None:
     async with HTTPClient(base_url=targets.http, native="on") as client:
         await _async_concurrent_requests(client, requests)
@@ -256,6 +338,7 @@ async def _train_async(targets: _Targets, requests: int) -> None:
     await _async_limits(targets)
     await _async_stalls(targets)
     await _async_untrusted(targets)
+    await _async_http2(targets, requests)
 
 
 def _sync_requests(client: SyncHTTPClient, count: int) -> None:
