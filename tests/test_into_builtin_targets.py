@@ -391,3 +391,151 @@ def test_sync_sse_default_data_is_the_raw_text(sync_client: SyncHTTPClient) -> N
 
     assert_type(events[0].data, str)
     assert events[0].data == '{"msg": "hello 0", "now": 0}'
+
+
+@pytest.fixture(
+    name="accepted_json_body",
+    params=[
+        pytest.param(b'{"a":1,"b":2,"a":3}', id="duplicate-keys"),
+        pytest.param(b'{"a":18446744073709551616,"b":-9223372036854775809}', id="int-past-64-bits"),
+        pytest.param(b'{"a":' + b"9" * 1000 + b"}", id="int-of-1000-digits"),
+        pytest.param(b'{"a":1e400,"b":-1e400}', id="float-overflow"),
+        pytest.param(b'{"a":1e-400}', id="float-underflow"),
+        pytest.param(b'{"a":-0,"b":-0.0}', id="minus-zero"),
+        pytest.param(
+            b'{"a":0.1,"b":0.30000000000000004,"c":1.7976931348623157e308,"d":5e-324}',
+            id="float-round-trip",
+        ),
+        pytest.param(
+            b'{"a":1.00000000000000011102230246251565404236316680908203125}', id="long-float"
+        ),
+        pytest.param(b'{"a":NaN,"b":Infinity,"c":-Infinity}', id="nan-and-infinity"),
+        pytest.param(rb'{"a":"\ud800","b":"\udc00"}', id="lone-surrogate-escapes"),
+        pytest.param(b'{"a":"\\ud83d\\ude00","b":"\\u0000"}', id="surrogate-pair-and-nul-escapes"),
+        pytest.param(b'{"a":"\xed\xa0\x80"}', id="utf8-encoded-surrogate"),
+        pytest.param(b'\xef\xbb\xbf{"a":1}', id="utf8-bom"),
+        pytest.param('{"a":1}'.encode("utf-16"), id="utf16"),
+        pytest.param('{"a":1}'.encode("utf-32-le"), id="utf32"),
+        pytest.param(b' \n\t{"a":1}\r\n ', id="surrounding-whitespace"),
+        pytest.param('{"é":"😀"}'.encode(), id="non-ascii"),
+    ],
+)
+def _accepted_json_body(request: pytest.FixtureRequest) -> bytes:
+    return request.param
+
+
+@pytest.fixture(
+    name="rejected_json_body",
+    params=[
+        pytest.param(b"", id="empty"),
+        pytest.param(b"  ", id="whitespace-only"),
+        pytest.param(b'{"a":1} x', id="trailing-data"),
+        pytest.param(b'{"a":1,}', id="trailing-comma"),
+        pytest.param(b'{"a":"\x01"}', id="control-character"),
+        pytest.param(b'{"a":"\xff"}', id="invalid-utf8"),
+        pytest.param(b'{"a":' + b"1" * 5000 + b"}", id="int-past-digit-limit"),
+    ],
+)
+def _rejected_json_body(request: pytest.FixtureRequest) -> bytes:
+    return request.param
+
+
+async def test_put_into_dict_decodes_like_stdlib_json(
+    client: HTTPClient, accepted_json_body: bytes
+) -> None:
+    item = (await client.put("echo-raw-body", content=accepted_json_body, into=dict)).data
+    ordered = (await client.put("echo-raw-body", content=accepted_json_body, into=OrderedDict)).data
+
+    # `repr`, so `-0.0` and `0`, `1` and `1.0`, and `nan` (never equal to itself) all count.
+    assert repr(item) == repr(json.loads(accepted_json_body))
+    assert repr(ordered) == repr(OrderedDict(json.loads(accepted_json_body)))
+
+
+def test_sync_put_into_dict_decodes_like_stdlib_json(
+    sync_client: SyncHTTPClient, accepted_json_body: bytes
+) -> None:
+    item = sync_client.put("echo-raw-body", content=accepted_json_body, into=dict).data
+    ordered = sync_client.put("echo-raw-body", content=accepted_json_body, into=OrderedDict).data
+
+    assert repr(item) == repr(json.loads(accepted_json_body))
+    assert repr(ordered) == repr(OrderedDict(json.loads(accepted_json_body)))
+
+
+async def test_put_into_dict_fails_like_stdlib_json(
+    client: HTTPClient, rejected_json_body: bytes
+) -> None:
+    with pytest.raises(ValueError) as stdlib_info:  # noqa: PT011
+        json.loads(rejected_json_body)
+    with pytest.raises(HTTPDecodeError) as exc_info:
+        await client.put("echo-raw-body", content=rejected_json_body, into=dict)
+
+    parse_error = exc_info.value.parse_error
+    assert type(parse_error) is type(stdlib_info.value)
+    assert str(parse_error) == str(stdlib_info.value)
+    assert repr(parse_error.__context__) == repr(stdlib_info.value.__context__)
+
+
+def test_sync_put_into_dict_fails_like_stdlib_json(
+    sync_client: SyncHTTPClient, rejected_json_body: bytes
+) -> None:
+    with pytest.raises(ValueError) as stdlib_info:  # noqa: PT011
+        json.loads(rejected_json_body)
+    with pytest.raises(HTTPDecodeError) as exc_info:
+        sync_client.put("echo-raw-body", content=rejected_json_body, into=dict)
+
+    parse_error = exc_info.value.parse_error
+    assert type(parse_error) is type(stdlib_info.value)
+    assert str(parse_error) == str(stdlib_info.value)
+    assert repr(parse_error.__context__) == repr(stdlib_info.value.__context__)
+
+
+async def test_put_into_dict_nested_as_deep_as_stdlib_json_allows(client: HTTPClient) -> None:
+    body = b'{"a":' + b"[" * 40000 + b"]" * 40000 + b"}"
+    try:
+        json.loads(body)
+    except RecursionError:
+        pytest.skip("too deep for stdlib json on this Python and platform")
+
+    item = (await client.put("echo-raw-body", content=body, into=dict)).data
+
+    assert list(item) == ["a"]
+
+
+def test_sync_put_into_dict_nested_as_deep_as_stdlib_json_allows(
+    sync_client: SyncHTTPClient,
+) -> None:
+    body = b'{"a":' + b"[" * 40000 + b"]" * 40000 + b"}"
+    try:
+        json.loads(body)
+    except RecursionError:
+        pytest.skip("too deep for stdlib json on this Python and platform")
+
+    item = sync_client.put("echo-raw-body", content=body, into=dict).data
+
+    assert list(item) == ["a"]
+
+
+@pytest.mark.parametrize(
+    ("body", "kind"),
+    [(b"null", "null"), (b'"string"', "string"), (b"1.5", "number"), (b"true", "boolean")],
+)
+async def test_put_into_dict_names_the_non_object_body(
+    client: HTTPClient, body: bytes, kind: str
+) -> None:
+    with pytest.raises(
+        HTTPDecodeError, match=rf"Expected a JSON object for a `dict` target, got a JSON {kind}\."
+    ):
+        await client.put("echo-raw-body", content=body, into=dict)
+
+
+@pytest.mark.parametrize(
+    ("body", "kind"),
+    [(b"null", "null"), (b'"string"', "string"), (b"1.5", "number"), (b"true", "boolean")],
+)
+def test_sync_put_into_dict_names_the_non_object_body(
+    sync_client: SyncHTTPClient, body: bytes, kind: str
+) -> None:
+    with pytest.raises(
+        HTTPDecodeError, match=rf"Expected a JSON object for a `dict` target, got a JSON {kind}\."
+    ):
+        sync_client.put("echo-raw-body", content=body, into=dict)
