@@ -90,6 +90,7 @@ def _differing_implementations() -> dict[str, str]:
         "_download_stream": reads_through_sync_stream_chunks,
         "_NativeTransport._exchange": awaits_the_native_future,
         "_NativeTransport.send": awaits_the_native_future,
+        "_NativeTransport._send_through_middleware": awaits_the_native_future,
         "_NativeTransport.open": native_pool_lifecycle,
         "_NativeTransport.close": native_pool_lifecycle,
         "_NativeTransport.__post_init__": (

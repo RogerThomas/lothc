@@ -38,6 +38,8 @@ percent-encoding = "=2.3.2"
 # into a `serde_json::Value` (sorted keys), then serde_json's own number formatting.
 pythonize = "=0.29.0"
 serde_json = "=1.0.152"
+# `json.rs` drives serde_json's serializer itself; the version serde_json already resolves to.
+serde = "=1.0.229"
 # Basic auth from a URL's userinfo, encoded as reqwest does.
 base64 = "=0.23.1"
 # Response decompression with the codecs reqwest's gzip/deflate/brotli/zstd features use (through

@@ -707,8 +707,13 @@ impl ClientConfig {
                     self.copyable(Bytes::copy_from_slice(body.cast::<PyBytes>()?.as_bytes()), keep_seen)
                 }
                 BODY_JSON => {
-                    let value: serde_json::Value = pythonize::depythonize(body)?;
-                    let bytes = serde_json::to_vec(&value).map_err(|e| PyValueError::new_err(e.to_string()))?;
+                    let bytes = match crate::json::plain(body) {
+                        Some(bytes) => bytes,
+                        None => {
+                            let value: serde_json::Value = pythonize::depythonize(body)?;
+                            serde_json::to_vec(&value).map_err(|e| PyValueError::new_err(e.to_string()))?
+                        }
+                    };
                     self.copyable(Bytes::from(bytes), keep_seen)
                 }
                 BODY_FORM => {

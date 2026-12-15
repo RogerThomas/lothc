@@ -48,6 +48,8 @@ mod idle;
 #[cfg(unix)]
 mod io;
 #[cfg(unix)]
+mod json;
+#[cfg(unix)]
 mod limit;
 #[cfg(unix)]
 mod mock;
