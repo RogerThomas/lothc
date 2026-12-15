@@ -369,7 +369,10 @@ impl<R: Readiness> Stream<R> {
     }
 }
 
+// `inline(always)` on these: with HTTP/2's `Io` as a second caller, LLVM stopped inlining them into
+// hyper's HTTP/1 reads and writes, ~100 instructions on every async request.
 impl<R: Readiness> hyper::rt::Read for Stream<R> {
+    #[inline(always)]
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -384,6 +387,7 @@ impl<R: Readiness> hyper::rt::Read for Stream<R> {
 }
 
 impl<R: Readiness> hyper::rt::Write for Stream<R> {
+    #[inline(always)]
     fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         match self.get_mut() {
             Self::Plain(socket) => Pin::new(socket).poll_write(cx, buf),
@@ -392,6 +396,7 @@ impl<R: Readiness> hyper::rt::Write for Stream<R> {
         }
     }
 
+    #[inline(always)]
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Self::Plain(socket) => Pin::new(socket).poll_flush(cx),
