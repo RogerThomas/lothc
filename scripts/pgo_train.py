@@ -305,7 +305,6 @@ async def _async_http2(targets: _Targets, requests: int) -> None:
         base_url=targets.http2,
         http2=True,
         root_certificates=[targets.ca_pem],
-        native="on",
     ) as client:
         # Concurrent requests share one connection's streams; an eighth of HTTP/1's hot path,
         # as HTTP/2 is the rarer protocol.
