@@ -20,7 +20,7 @@ use pyo3::types::{PyBytes, PyList, PyString, PyTuple};
 use url::Url;
 
 use crate::request::{ClientConfig, Staged, VerbHeaders};
-use crate::response::{Exchange, Glue, Head};
+use crate::response::{Exchange, Glue, Head, WholeBody};
 
 /// Whether `HOOK` holds a hook: the one check an unmocked request pays.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -150,7 +150,7 @@ impl Core {
     /// The mock's answer as the pool's response path takes it: lothc's `Response` (a deferred
     /// error response included), or what a status error raises, built as for any response.
     pub(crate) fn respond<'py>(&self, py: Python<'py>, glue: &Glue, status: u16, headers: &Bound<'_, PyAny>, body: &[u8]) -> PyResult<Bound<'py, PyAny>> {
-        let head = Head { status, version: Version::HTTP_11, headers: header_map(headers)?, body: Bytes::copy_from_slice(body) };
+        let head = Head { status, version: Version::HTTP_11, headers: header_map(headers)?, body: WholeBody::Buffer(Bytes::copy_from_slice(body)) };
         glue.outcome(py, &self.exchange(py), Ok(head))
     }
 

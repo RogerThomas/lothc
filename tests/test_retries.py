@@ -512,6 +512,27 @@ def test_sync_a_retry_after_in_seconds_is_waited_before_retrying(
     assert response.elapsed >= 1.0
 
 
+async def test_elapsed_counts_the_first_attempt(single_retry_client: HTTPClient) -> None:
+    # Each attempt takes 0.05s, so only an `.elapsed` counted from the first reaches 0.1.
+    response = await single_retry_client.get(
+        "slow", params={"seconds": 0.05, "status": 503}, raise_for_status=False
+    )
+
+    assert response.status == 503
+    assert response.elapsed >= 0.1
+
+
+def test_sync_elapsed_counts_the_first_attempt(
+    sync_single_retry_client: SyncHTTPClient,
+) -> None:
+    response = sync_single_retry_client.get(
+        "slow", params={"seconds": 0.05, "status": 503}, raise_for_status=False
+    )
+
+    assert response.status == 503
+    assert response.elapsed >= 0.1
+
+
 async def test_an_http_date_retry_after_is_read_as_a_wait(
     server_key: str, single_retry_client: HTTPClient
 ) -> None:

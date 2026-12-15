@@ -178,7 +178,11 @@ or editing Python here.
   chunk source. Native reads at most two chunks ahead and stops reading the socket while nobody
   reads, so a slow consumer never buffers a whole body.
 - **Measured choices:** one shared deadline timer and heap (a per-request `call_later` cost
-  ~1.3us); lazy headers; PGO is worth ~3% CPU per request.
+  ~1.3us); lazy headers; PGO is worth ~3% CPU per request; plain `json=` bodies written straight
+  from Python objects in Rust (`json.rs`, ~6.5% per small POST), anything else falling back to
+  serde's `Value`; a response body copied into `bytes` once; with retries or re-auth on, the
+  first exchange awaited before the retry chain, which runs only for what it can act on (~5%,
+  so `_send_through_middleware` is allowlisted in the parity test).
 - **HTTP/2 is native on the async client only** (hyper's `http2` on the same executor). The sync
   client's needs one thread to drive a connection others share (a later change), so it stays on
   pyreqwest. One shared connection per origin, as hyper-util pools it; a timeout, cancel or early
