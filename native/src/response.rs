@@ -7,7 +7,7 @@ use std::time::Instant;
 use bytes::{Buf, Bytes};
 use http::{HeaderMap, Response, Version};
 use http_body_util::{BodyExt, Collected};
-use hyper::body::{Body, Incoming};
+use hyper::body::Incoming;
 use hyper::client::conn::http1::SendRequest;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::intern;
@@ -89,17 +89,8 @@ fn arrived(response: &Response<Incoming>, redirect: Option<&mut Redirect>, cooki
     }
 }
 
-/// Read the whole of a final response's `body` (decoded, if its headers say so).
-async fn read<B: Body<Data = Bytes, Error = hyper::Error> + Unpin>(mut parts: http::response::Parts, body: B) -> Result<Head, Failure> {
-    let body = match decompress::coding(&parts.headers) {
-        None => WholeBody::Chunks(body.collect().await.map_err(|e| Failure::of_read(&e))?),
-        Some(coding) => WholeBody::Buffer(decompress::read(coding, &mut parts.headers, body).await?),
-    };
-    Ok(Head { status: parts.status.as_u16(), version: parts.version, headers: parts.headers, body })
-}
-
-/// Send one request on a ready connection and read the whole response (see `send`), unless
-/// `redirect` says to follow it (`arrived`).
+/// Send one request on a ready connection and read the whole response (see `send`), decoded if
+/// its headers say so, unless `redirect` says to follow it (`arrived`).
 /// `head`, if given, is told when the final response's head arrived (for `read_timeout`).
 pub(crate) async fn fetch(
     sender: &mut Sender,
@@ -115,8 +106,14 @@ pub(crate) async fn fetch(
     if let Some(head) = head {
         head.set(Some(Instant::now()));
     }
-    let (parts, body) = response.into_parts();
-    read(parts, body).await.map(Fetched::Head)
+    // Read here rather than in a shared async helper: that extra layer moved the response's head
+    // in and out of its future, ~200 instructions on every request.
+    let (mut parts, body) = response.into_parts();
+    let body = match decompress::coding(&parts.headers) {
+        None => WholeBody::Chunks(body.collect().await.map_err(|e| Failure::of_read(&e))?),
+        Some(coding) => WholeBody::Buffer(decompress::read(coding, &mut parts.headers, body).await?),
+    };
+    Ok(Fetched::Head(Head { status: parts.status.as_u16(), version: parts.version, headers: parts.headers, body }))
 }
 
 /// `fetch` over an HTTP/2 connection (`h2conn::send`, with `resend`, the request's copy to send again
@@ -136,8 +133,13 @@ pub(crate) async fn fetch_h2(
     if let Some(head) = &head {
         head.set(Some(Instant::now()));
     }
-    let (parts, body) = response.into_parts();
-    read(parts, Stamped { body, at: head }).await.map(Fetched::Head)
+    let (mut parts, body) = response.into_parts();
+    let body = Stamped { body, at: head };
+    let body = match decompress::coding(&parts.headers) {
+        None => WholeBody::Chunks(body.collect().await.map_err(|e| Failure::of_read(&e))?),
+        Some(coding) => WholeBody::Buffer(decompress::read(coding, &mut parts.headers, body).await?),
+    };
+    Ok(Fetched::Head(Head { status: parts.status.as_u16(), version: parts.version, headers: parts.headers, body }))
 }
 
 /// One request's Python-facing settings, carried from `request()` to its completion.
