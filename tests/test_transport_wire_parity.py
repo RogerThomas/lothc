@@ -17,7 +17,6 @@ and compare everything else byte for byte: a form with a streamed part goes out 
 import io
 import json
 import re
-import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -44,11 +43,6 @@ from msgspec import Struct
 from pydantic import BaseModel, Field
 
 from lothc import HTTPClient, HTTPTransportError, RequestHook, RequestInfo, SyncHTTPClient
-
-# Every test here sends through the native transport, which is POSIX only.
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason="the native transport is POSIX only"
-)
 
 
 class _QueryStruct(Struct):

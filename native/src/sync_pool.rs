@@ -46,14 +46,14 @@
 //!
 //! `close()` fails every request still running with the `RuntimeError` a request after it raises,
 //! as pyreqwest's does: it shuts down the sockets in `InFlight`, which wakes their threads' poll(2),
-//! and wakes every thread waiting for a `max_connections` slot.
-//! A stream's body, once its head has arrived, outlives the client, as on pyreqwest.
+//! and wakes every thread waiting for a `max_connections` slot. A stream's body, once its head has
+//! arrived, outlives the client, as on pyreqwest. Windows' waits are in `sync_pool/windows.rs`.
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::future::{poll_fn, Future};
 use std::io;
 use std::net::{IpAddr, TcpStream};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+#[cfg(unix)] use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -78,7 +78,7 @@ use crate::connect::{ConnectOptions, ConnectSettings};
 use crate::cookie::Cookies;
 use crate::error::{error_chain, Failure};
 use crate::idle::IdlePolicy;
-use crate::io::{has_input, shutdown, Carrier, PlainSocket, PollReady};
+use crate::io::{has_input, shutdown, Carrier, Fd, PlainSocket, PollReady};
 use crate::limit::{checked_max_connections, SyncLimiter, SyncPermit};
 use crate::mock::{self, Call, Core, Settings};
 use crate::proxy::{Proxies, Route};
@@ -109,7 +109,7 @@ struct InFlight {
     /// later is refused, and a request whose socket it shut down sees it when it leaves.
     closed: bool,
     next: u64,
-    fds: Vec<(u64, RawFd)>,
+    fds: Vec<(u64, Fd)>, #[cfg(windows)] wake: Option<Arc<WakePipe>>,
 }
 
 /// A connection's place in `InFlight` while a request runs on it, left on drop.
@@ -145,7 +145,7 @@ struct SyncConn {
     busy: Option<Busy>,
     /// Owns the descriptor `fd`, closing it on drop.
     _stream: TcpStream,
-    fd: RawFd,
+    fd: Fd,
     ready: PollReady,
     sender: Sender,
     driver: Driver,
@@ -249,7 +249,7 @@ impl Waits<'_> {
 
 /// Wait for `fd` to be readable (or writable, if a send is blocked) until `deadline`: `None` if
 /// it passed first, else whether it is readable.
-fn wait(fd: RawFd, ready: &PollReady, deadline: Option<Instant>) -> Result<Option<bool>, Failure> {
+#[cfg(unix)] fn wait(fd: Fd, ready: &PollReady, deadline: Option<Instant>) -> Result<Option<bool>, Failure> {
     loop {
         let Some(timeout) = poll_timeout(deadline) else { return Ok(None) };
         let events = if ready.wants_writable() { libc::POLLIN | libc::POLLOUT } else { libc::POLLIN };
@@ -288,7 +288,7 @@ enum Woke {
 
 /// `wait`, also watching `wake` (a `WakePipe`'s read end, drained once it fires), which wins
 /// over the socket when both are ready, as hyper-util's checkout is polled before its connect.
-fn wait_or_woken(fd: RawFd, ready: &PollReady, wake: Option<&WakePipe>, deadline: Option<Instant>) -> Result<Woke, Failure> {
+#[cfg(unix)] fn wait_or_woken(fd: Fd, ready: &PollReady, wake: Option<&WakePipe>, deadline: Option<Instant>) -> Result<Woke, Failure> {
     let Some(wake) = wake else {
         return wait(fd, ready, deadline).map(|ready| if ready.is_some() { Woke::Socket } else { Woke::TimedOut });
     };
@@ -326,12 +326,12 @@ fn wait_or_woken(fd: RawFd, ready: &PollReady, wake: Option<&WakePipe>, deadline
 
 /// A pipe a thread waiting in poll(2) watches too, so another thread can wake it: a request mid
 /// proxy handshake that is handed a connection meanwhile.
-struct WakePipe {
+#[cfg(unix)] struct WakePipe {
     read: OwnedFd,
     write: OwnedFd,
 }
 
-impl WakePipe {
+#[cfg(unix)] impl WakePipe {
     fn new() -> io::Result<Self> {
         let mut fds = [0; 2];
         // SAFETY: `fds` is a writable array of the two descriptors pipe(2) fills in.
@@ -377,7 +377,7 @@ type HandshakeFuture = Pin<Box<dyn Future<Output = Result<Carrier<PollReady>, St
 /// Drive a connection's hyper driver and `fut` (which runs on that connection) until `fut`
 /// finishes, waiting for socket `fd` in poll(2) until `waits` says to stop.
 fn drive<F: Future>(
-    fd: RawFd,
+    fd: Fd,
     ready: &PollReady,
     driver: &mut Driver,
     closed: &mut bool,
@@ -431,7 +431,7 @@ fn send_on(conn: &mut SyncConn, request: Request<RequestBody>, limits: Limits) -
 /// thread handed the request a connection, and the handshake, unfinished, can go on elsewhere.
 fn drive_handshake(
     handshake: &mut HandshakeFuture,
-    fd: RawFd,
+    fd: Fd,
     ready: &PollReady,
     deadline: Option<Instant>,
     wake: Option<&WakePipe>,
@@ -670,7 +670,7 @@ struct Opening {
     /// First, so a connection given up leaves `InFlight` before its descriptor closes.
     busy: Busy,
     stream: TcpStream,
-    fd: RawFd,
+    fd: Fd,
     ready: PollReady,
     handshake: Option<HandshakeFuture>,
     /// Its `connect_timeout` deadline, which bounds its proxy's handshake and, later, its TLS one.
@@ -766,7 +766,7 @@ impl SyncPool {
     }
 
     /// Enter a connection's socket `fd` into `InFlight`, unless the pool has closed.
-    fn enter(&self, fd: RawFd) -> Result<Busy, Failure> {
+    fn enter(&self, fd: Fd) -> Result<Busy, Failure> {
         let mut in_flight = lock(&self.in_flight);
         if in_flight.closed {
             return Err(Failure::Closed);
@@ -796,7 +796,7 @@ impl SyncPool {
         stream.set_nodelay(true).map_err(transport)?;
         stream.set_nonblocking(true).map_err(transport)?;
         let fd = stream.as_raw_fd();
-        let ready = PollReady::new();
+        let ready = PollReady::new(); #[cfg(windows)] ready.close_wake().attach(&self.in_flight);
         let tunnel_config = target.route.tunnels_in_tls().then(|| self.tunnel_tls_config()).transpose()?;
         let handshake = target.route.handshake(&target.key.host, target.key.port, self.config.user_agent(), resolved, tunnel_config);
         let handshake = handshake.map_err(Failure::Transport)?.map(|handshake| -> HandshakeFuture {
@@ -1217,7 +1217,7 @@ impl SyncPool {
             // Under the lock, so no descriptor here can close (and its number be reused) first.
             for (_, fd) in &in_flight.fds {
                 shutdown(*fd);
-            }
+            } #[cfg(windows)] in_flight.wake.iter().for_each(|wake| wake.wake());
         }
         lock(&self.shared.origins).list.clear();
     }
@@ -1492,3 +1492,10 @@ impl SyncIntercepted {
         "<lothc._native.SyncIntercepted>"
     }
 }
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::CloseWake;
+#[cfg(windows)]
+use windows::{wait, wait_or_woken, AsRawFd, WakePipe};

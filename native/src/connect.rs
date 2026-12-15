@@ -21,17 +21,17 @@
 //!   included), then a limit on each gap in the body, from the head or the last read.
 //!
 //! The async pool connects its sockets in Python (`lothc/_native_loop.py`, which mirrors the
-//! address rules), the sync pool here (`connect_blocking`).
+//! address rules), the sync pool here (`connect_blocking`). Windows' twins are in
+//! `connect/windows.rs`.
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::os::fd::{BorrowedFd, RawFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use socket2::{Domain, Protocol, SockAddr, SockRef, Socket, TcpKeepalive, Type};
+use socket2::{Domain, Protocol, SockAddr, Socket, TcpKeepalive, Type};
 
 use crate::error::{error_chain, Failure};
 
@@ -39,7 +39,7 @@ use crate::error::{error_chain, Failure};
 /// `tcp_keepalive_retries` 3.
 const KEEPALIVE: Duration = Duration::from_secs(15);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
-const KEEPALIVE_RETRIES: u32 = 3;
+#[cfg(unix)] const KEEPALIVE_RETRIES: u32 = 3;
 
 /// The connection settings both pools share, built once per client.
 pub(crate) struct ConnectSettings {
@@ -103,10 +103,10 @@ impl ConnectSettings {
     }
 
     /// Set TCP keepalive on socket `fd` as hyper-util does, ignoring a failure as it does.
-    pub(crate) fn keepalive(&self, fd: RawFd) {
+    #[cfg(unix)] pub(crate) fn keepalive(&self, fd: crate::io::Fd) {
         // SAFETY: `fd` is an open socket its owner keeps open for the length of this call.
-        let fd = unsafe { BorrowedFd::borrow_raw(fd) };
-        let _ = SockRef::from(&fd).set_tcp_keepalive(&self.keepalive);
+        let fd = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+        let _ = socket2::SockRef::from(&fd).set_tcp_keepalive(&self.keepalive);
     }
 
     /// Where a `socks4://` or `socks5://` proxy's target `host` resolves, first address only: its
@@ -137,7 +137,7 @@ impl ConnectSettings {
                 },
             };
             let attempt = match [timeout, left].into_iter().flatten().min() {
-                Some(limit) => socket.connect_timeout(&SockAddr::from(address), limit),
+                #[cfg(unix)] Some(limit) => socket.connect_timeout(&SockAddr::from(address), limit), #[cfg(windows)] Some(limit) => windows::connect_timeout(&socket, &SockAddr::from(address), limit),
                 None => socket.connect(&SockAddr::from(address)),
             };
             match attempt {
@@ -202,8 +202,8 @@ impl ConnectOptions {
         let local_address = local_address.map(parse_ip).transpose()?;
         let keepalive = TcpKeepalive::new()
             .with_time(tcp_keepalive.unwrap_or(KEEPALIVE))
-            .with_interval(KEEPALIVE_INTERVAL)
-            .with_retries(KEEPALIVE_RETRIES);
+            .with_interval(KEEPALIVE_INTERVAL);
+        #[cfg(unix)] let keepalive = keepalive.with_retries(KEEPALIVE_RETRIES);
         let settings = ConnectSettings { overrides, local_address, keepalive, connect_timeout, read_timeout };
         Ok(Self { settings: Arc::new(settings) })
     }
@@ -224,3 +224,6 @@ impl ConnectOptions {
         "<lothc._native.ConnectOptions>"
     }
 }
+
+#[cfg(windows)]
+mod windows;

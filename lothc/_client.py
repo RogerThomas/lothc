@@ -169,9 +169,10 @@ class HTTPClient:
         from; `tcp_keepalive` (seconds) turns on TCP keepalive probes for idle connections.
 
         `native` picks the transport. `"auto"` (the default) uses lothc's native transport, about
-        twice as fast on `get(into=Struct)` in lothc's benchmarks, on Linux and macOS, and
-        pyreqwest on Windows. `"off"` always uses pyreqwest; `"on"` always uses native, raising
-        `NotImplementedError` here on Windows. `lothc.testing`'s mocker intercepts either.
+        twice as fast on `get(into=Struct)` in lothc's benchmarks. `"off"` always uses pyreqwest;
+        `"on"` always uses native. `lothc.testing`'s mocker intercepts either. On Windows, entering
+        a native client raises `NotImplementedError` on an event loop that is neither asyncio's
+        `ProactorEventLoop` (the default) nor has `add_reader`.
 
         `raises` is the `HTTPResponseError` subclass, or sequence of them, a 4xx/5xx may be raised
         as (each verb's own `raises=` replaces it): the first, in order, whose `status=` covers the

@@ -111,9 +111,8 @@ jobs:
           LOTHC_TRANSPORT: native
 
   # The suite on each other platform lothc will ship wheels for, one Python version each. Tests
-  # only: lint and type-checking don't vary by platform, and the `test` jobs run them. Windows
-  # runs the pyreqwest transport only, since native is POSIX only (CLAUDE.md) and
-  # `lothc._native` is a stub there. --no-default-groups leaves out the `perf` group, as above.
+  # only: lint and type-checking don't vary by platform, and the `test` jobs run them.
+  # --no-default-groups leaves out the `perf` group, as above.
   test-platforms:
     strategy:
       fail-fast: false
@@ -136,12 +135,14 @@ jobs:
       # margins the timing tests keep (a developer's Mac doesn't, for a foreground process).
       - if: runner.os == 'macOS'
         run: sudo sysctl -w kern.timer.coalescing_enabled=0
-      # Forced, since `native="auto"` would put most clients on native off Windows.
+      # Forced, since `native="auto"` would put most clients on native.
       - run: uv run --no-sync pytest tests
         env:
           LOTHC_TRANSPORT: pyreqwest
-      # Even after a failure on pyreqwest, so each transport's result shows.
-      - if: ${{ !cancelled() && runner.os != 'Windows' }}
+      # Even after a failure on pyreqwest, so each transport's result shows. bash, since
+      # PowerShell (Windows' default) doesn't split $NATIVE_DESELECT into arguments.
+      - if: ${{ !cancelled() }}
+        shell: bash
         run: uv run --no-sync pytest tests $NATIVE_DESELECT
         env:
           LOTHC_TRANSPORT: native

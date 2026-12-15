@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from typing import Any, TypedDict, cast
@@ -529,6 +530,15 @@ async def test_post_with_bytes_content(client: HTTPClient) -> None:
     assert result["content_types"] == []  # unlike httpx, no default text/plain
 
 
+async def test_post_with_content_larger_than_the_socket_buffers(client: HTTPClient) -> None:
+    content = "0123456789abcdef" * 262_144  # 4 MiB
+    expected = sha256(content.encode()).hexdigest()
+
+    result = (await client.post("echo-body", content=content, into=dict)).data
+
+    assert sha256(result["body"].encode()).hexdigest() == expected
+
+
 async def test_post_with_more_than_one_body_kind_raises_value_error(client: HTTPClient) -> None:
     with pytest.raises(ValueError, match="at most one"):
         await client.post("items", json={"id": 1}, content="also-content")
@@ -546,6 +556,17 @@ def test_sync_post_with_bytes_content(sync_client: SyncHTTPClient) -> None:
 
     assert result["body"] == "hello-bytes"
     assert result["content_types"] == []  # unlike httpx, no default text/plain
+
+
+def test_sync_post_with_content_larger_than_the_socket_buffers(
+    sync_client: SyncHTTPClient,
+) -> None:
+    content = "0123456789abcdef" * 262_144  # 4 MiB
+    expected = sha256(content.encode()).hexdigest()
+
+    result = sync_client.post("echo-body", content=content, into=dict).data
+
+    assert sha256(result["body"].encode()).hexdigest() == expected
 
 
 def test_sync_post_with_msgspec_json_body(sync_client: SyncHTTPClient) -> None:

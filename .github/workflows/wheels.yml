@@ -99,7 +99,6 @@ jobs:
           path: dist/*.whl
           if-no-files-found: error
 
-  # The stub module (native/src/unsupported.rs), since native is POSIX only: nothing to train.
   windows:
     needs: gate
     name: Windows x86_64 ${{ matrix.python }}
@@ -118,14 +117,9 @@ jobs:
           enable-cache: false
           python-version: ${{ matrix.python }}
       - run: uv python install ${{ matrix.python }}
-      - uses: Swatinem/rust-cache@v2.9.3
-        with:
-          workspaces: native
-          key: ${{ matrix.python }}
+      - run: rustup component add llvm-tools
       - name: Build
         run: scripts/build_wheel.sh ${{ matrix.python }} dist
-        env:
-          PGO: "0"
       - name: Test
         run: >-
           uv run --isolated --no-project --python ${{ matrix.python }}

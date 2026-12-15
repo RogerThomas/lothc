@@ -1,6 +1,7 @@
 """The async native pool's sockets: connected with the asyncio loop's `sock_connect` and watched
 with `loop.add_reader`, on the pool's behalf (`native/src/pool.rs` owns the connections, Python
-their sockets). The sync pool connects its own, in Rust.
+their sockets). The sync pool connects its own, in Rust. On Windows the pool
+gets the loop through a `_WindowsLoop` (`_native_pool_loop`).
 
 Each socket is set up as `native/src/connect.rs` describes (reqwest's connector): `resolve=`'s
 addresses arrive from the pool, `local_address` is bound before connecting and limits the
@@ -10,6 +11,7 @@ sets keepalive once a socket is connected, and enforces `connect_timeout` as a w
 
 import asyncio
 import socket
+import sys
 from dataclasses import dataclass
 from dataclasses import field as _dataclass_field
 from functools import partial
@@ -18,8 +20,11 @@ from typing import Any
 
 from ._native import ConnectOptions as _ConnectOptions
 from ._native import Pool as _NativePool
+from ._native_windows import _ProactorLoop, _WindowsLoop
 
 type _Address = tuple[int, tuple[Any, ...]]
+# The loop an async native pool runs on: the running loop, or on Windows a `_WindowsLoop` over it.
+type _PoolLoop = asyncio.AbstractEventLoop | _WindowsLoop
 
 
 def _connect_attempts(
@@ -67,7 +72,7 @@ def _bound_socket(family: int, local: IPv4Address | IPv6Address | None) -> socke
 
 
 async def _connect_socket(
-    event_loop: asyncio.AbstractEventLoop,
+    event_loop: _PoolLoop,
     sock: socket.socket,
     address: tuple[Any, ...],
     timeout: float | None,
@@ -82,7 +87,7 @@ async def _connect_socket(
 
 
 async def _socket_addresses(
-    event_loop: asyncio.AbstractEventLoop, host: str, port: int, overrides: list[str] | None
+    event_loop: _PoolLoop, host: str, port: int, overrides: list[str] | None
 ) -> list[_Address]:
     """Where to connect for `host`: `resolve=`'s `overrides` for it, or an IP address as is (no
     resolver round trip), else every address `getaddrinfo` gives, in its order."""
@@ -100,7 +105,7 @@ def _family(address: IPv4Address | IPv6Address) -> int:
     return socket.AF_INET6 if address.version == 6 else socket.AF_INET
 
 
-async def _first_address(event_loop: asyncio.AbstractEventLoop, host: str) -> str | None:
+async def _first_address(event_loop: _PoolLoop, host: str) -> str | None:
     """reqwest's local resolution for a `socks4://` or `socks5://` proxy's target: the first
     address `host` resolves to (`None` if none), which goes in the SOCKS request instead of the
     name."""
@@ -123,7 +128,7 @@ class _Target:
     connect_timeout: float | None
 
 
-async def _open_socket(event_loop: asyncio.AbstractEventLoop, target: _Target) -> socket.socket:
+async def _open_socket(event_loop: _PoolLoop, target: _Target) -> socket.socket:
     """A connected socket to `target`, trying each address in turn. A socket that can't be set up
     (its bind fails) ends it at once, as in hyper-util; a failed connect moves on to the next
     address, and the first failure is the one raised."""
@@ -141,7 +146,7 @@ async def _open_socket(event_loop: asyncio.AbstractEventLoop, target: _Target) -
 
 
 async def _open_connection_socket(
-    event_loop: asyncio.AbstractEventLoop, target: _Target, resolve: str | None
+    event_loop: _PoolLoop, target: _Target, resolve: str | None
 ) -> tuple[socket.socket, str | None]:
     """`_open_socket` to `target` (the origin, or its proxy), after resolving `resolve` first if
     asked (a `socks4://` or `socks5://` proxy's target, which reqwest resolves before connecting
@@ -155,6 +160,23 @@ def _failure_message(error: OSError) -> str:
     return str(error) or "tcp connect error: operation timed out"
 
 
+def _native_pool_loop(event_loop: asyncio.AbstractEventLoop) -> _PoolLoop:
+    """The loop an async native pool opened on `event_loop` runs on: `event_loop` itself, except
+    on Windows, where the pool reaches it through a `_WindowsLoop` (`_native_windows.py`). A
+    Windows loop that can watch a socket neither way (not asyncio's proactor, and no
+    `add_reader`) raises `NotImplementedError`."""
+    if sys.platform != "win32":
+        return event_loop
+    if isinstance(event_loop, asyncio.ProactorEventLoop):
+        return _ProactorLoop(event_loop)
+    if type(event_loop).add_reader is asyncio.AbstractEventLoop.add_reader:
+        raise NotImplementedError(
+            "the native transport needs asyncio's ProactorEventLoop or an event loop with "
+            f'add_reader, not {type(event_loop).__name__}: pass native="off" to use pyreqwest'
+        )
+    return _WindowsLoop(event_loop)
+
+
 @dataclass(slots=True, eq=False)
 class _LoopConnections:
     """The sockets behind one async native pool, which owns the connections but not their
@@ -162,7 +184,7 @@ class _LoopConnections:
     `loop.add_reader`) and hands one back with `close` when it retires the connection, or gives
     up on its connect (`connect_timeout`)."""
 
-    _event_loop: asyncio.AbstractEventLoop
+    _event_loop: _PoolLoop
     _options: _ConnectOptions
     _pool: _NativePool | None = _dataclass_field(default=None, init=False)
     _local: IPv4Address | IPv6Address | None = _dataclass_field(default=None, init=False)

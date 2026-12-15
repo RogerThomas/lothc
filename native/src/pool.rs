@@ -65,12 +65,12 @@
 //! request leaves the connection be. It is pooled as hyper-util pools one: each request it starts
 //! counts as its last use, and once it expires, or the pool keeps no more, the pool lets go of it,
 //! so it closes after its last request ends. Its socket is closed only once hyper has dropped it.
+//! On Windows the loop's part is `lothc/_native_windows.py`'s (`io/windows.rs`).
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::net::IpAddr;
 use std::mem::ManuallyDrop;
-use std::os::fd::RawFd;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::{self, ThreadId};
@@ -97,7 +97,7 @@ use crate::cookie::Cookies;
 use crate::error::{error_chain, Failure};
 use crate::h2conn::{self, H2Sender, Io, LocalExec, Stamped};
 use crate::idle::IdlePolicy;
-use crate::io::{has_input, shutdown, Carrier, LoopReady, PlainSocket, Stream};
+use crate::io::{has_input, shutdown, Carrier, Fd, LoopReady, PlainSocket, Stream, NO_FD};
 use crate::limit::{checked_max_connections, Permits};
 use crate::mock::{self, Call, Core, Settings};
 use crate::proxy::{Proxies, Route};
@@ -276,7 +276,7 @@ enum State {
 
 struct Conn {
     origin: usize,
-    fd: RawFd,
+    fd: Fd,
     /// Bumped whenever the slot is retired, so a stale "driver finished" event is ignored.
     generation: u32,
     state: State,
@@ -771,7 +771,7 @@ impl PoolState {
                 None => {
                     self.conns.push(Conn {
                         origin,
-                        fd: -1,
+                        fd: NO_FD,
                         generation: 0,
                         state: State::Dead,
                         sender: None,
@@ -809,7 +809,7 @@ impl PoolState {
         c.ready = None;
         c.current = None;
         c.h2 = None;
-        c.fd = -1;
+        c.fd = NO_FD;
         c.generation = c.generation.wrapping_add(1);
         let o = &mut self.origins[origin];
         o.idle.retain(|(i, _)| *i != conn);
@@ -989,7 +989,7 @@ impl PoolState {
         let Some(callback) = &self.event_loop.on_writable else { return Ok(()) };
         for conn in writers {
             if let Some(c) = self.conns.get(conn).filter(|c| matches!(c.state, State::Ready | State::Handshaking)) {
-                self.event_loop.add_writer.call1(py, (c.fd, callback.clone_ref(py), conn))?;
+                #[cfg(unix)] self.event_loop.add_writer.call1(py, (c.fd, callback.clone_ref(py), conn))?; #[cfg(windows)] self.event_loop.add_writer.call1(py, (c.fd, callback.clone_ref(py), conn, PyBytes::new(py, &c.ready.as_ref().map(LoopReady::take_behind).unwrap_or_default())))?;
             }
         }
         Ok(())
@@ -1358,7 +1358,7 @@ impl PoolState {
     /// it, and give it a request. An `http2=True` client's TLS handshake runs to its end first
     /// (`Handshake::Tls`), so ALPN can say which protocol hyper speaks, and the connection counts
     /// as connecting until then.
-    fn establish(&mut self, py: Python<'_>, conn: usize, fd: RawFd, ready: LoopReady, carrier: Carrier<LoopReady>) -> PyResult<()> {
+    fn establish(&mut self, py: Python<'_>, conn: usize, fd: Fd, ready: LoopReady, carrier: Carrier<LoopReady>) -> PyResult<()> {
         let stream = match self.stream(conn, carrier) {
             Ok(stream) => stream,
             Err(message) => return self.abandon(py, conn, Failure::Transport(message)),
@@ -1383,7 +1383,7 @@ impl PoolState {
 
     /// hyper's connection over `stream` (`conn`'s, connected, its TLS handshake under way or
     /// over): HTTP/2 if ALPN chose it, else HTTP/1.1, then give it a request.
-    fn serve(&mut self, py: Python<'_>, conn: usize, fd: RawFd, ready: LoopReady, stream: Stream<LoopReady>) -> PyResult<()> {
+    fn serve(&mut self, py: Python<'_>, conn: usize, fd: Fd, ready: LoopReady, stream: Stream<LoopReady>) -> PyResult<()> {
         let origin = self.conns[conn].origin;
         let generation = self.conns[conn].generation;
         self.origins[origin].connecting = self.origins[origin].connecting.saturating_sub(1);
@@ -1419,7 +1419,7 @@ impl PoolState {
     /// `conn` negotiated HTTP/2: every request waiting on its origin starts on it (or on the
     /// origin's shared connection, if another got there first, and this one is closed unused),
     /// then the pool keeps it as the origin's shared connection, if it keeps one.
-    fn serve_h2(&mut self, py: Python<'_>, conn: usize, fd: RawFd, ready: LoopReady, stream: Stream<LoopReady>) -> PyResult<()> {
+    fn serve_h2(&mut self, py: Python<'_>, conn: usize, fd: Fd, ready: LoopReady, stream: Stream<LoopReady>) -> PyResult<()> {
         let origin = self.conns[conn].origin;
         let generation = self.conns[conn].generation;
         let io = Io { stream, closed: self.closed.clone(), conn, generation };
@@ -1453,7 +1453,7 @@ impl PoolState {
 
     /// Python connected `conn`'s socket `fd` (to the origin, or its proxy); `resolved` is the
     /// first address of the host `spawn_connect` asked it to resolve, if any.
-    fn connected(&mut self, py: Python<'_>, conn: usize, fd: RawFd, resolved: Option<&str>) -> PyResult<()> {
+    fn connected(&mut self, py: Python<'_>, conn: usize, fd: Fd, resolved: Option<&str>) -> PyResult<()> {
         let Some(c) = self.conns.get(conn).filter(|c| c.state == State::Connecting) else {
             return self.event_loop.close_conn.call1(py, (conn,)).map(drop);
         };
@@ -1532,11 +1532,11 @@ impl PoolState {
             State::Connecting | State::Handshaking => self.abandon(py, conn, Failure::Timeout),
             State::Ready if c.ready.as_ref().is_some_and(LoopReady::handshaking) => match c.current {
                 Some(slot) => {
-                    let fd = c.fd;
+                    #[cfg(unix)] let fd = c.fd;
                     if let Some(meta) = self.meta(slot) {
                         meta.timed_out = true;
                     }
-                    shutdown(fd);
+                    #[cfg(unix)] shutdown(fd); #[cfg(windows)] self.cut_off(conn);
                     Ok(())
                 }
                 None => self.retire(py, conn),
@@ -1569,7 +1569,7 @@ impl PoolState {
             if self.conns[conn].h2.is_some() {
                 return self.h2_time_out(py, conn, slot);
             }
-            shutdown(self.conns[conn].fd);
+            #[cfg(unix)] shutdown(self.conns[conn].fd); #[cfg(windows)] self.cut_off(conn);
         } else if let Some(origin) = self.meta(slot).map(|meta| meta.origin) {
             let waiting = match self.origins[origin].waiting.iter().position(|s| *s == slot) {
                 Some(pos) => self.origins[origin].waiting.remove(pos).is_some(),
@@ -1675,7 +1675,7 @@ impl PoolState {
                     self.h2_abort(conn, slot);
                     self.release(slot);
                 } else {
-                    shutdown(self.conns[conn].fd);
+                    #[cfg(unix)] shutdown(self.conns[conn].fd); #[cfg(windows)] self.cut_off(conn);
                 }
             }
         }
@@ -1940,7 +1940,7 @@ impl PoolState {
             // again to report the socket.
             self.cut_off(conn);
         } else {
-            shutdown(self.conns[conn].fd);
+            #[cfg(unix)] shutdown(self.conns[conn].fd); #[cfg(windows)] self.cut_off(conn);
         }
         self.run(py)
     }
@@ -2257,7 +2257,7 @@ impl Pool {
     /// Python finished `sock_connect` for connection `conn`; `fd` is its socket, and `resolved`
     /// the first address of the host `spawn_connect` asked it to resolve, if any.
     #[pyo3(signature = (conn, fd, resolved=None))]
-    fn connected(&mut self, py: Python<'_>, conn: usize, fd: RawFd, resolved: Option<&str>) -> PyResult<()> {
+    fn connected(&mut self, py: Python<'_>, conn: usize, fd: Fd, resolved: Option<&str>) -> PyResult<()> {
         self.state.get_mut()?.connected(py, conn, fd, resolved)
     }
 
