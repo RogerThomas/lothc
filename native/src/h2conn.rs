@@ -30,7 +30,29 @@ use crate::body::RequestBody;
 use crate::error::Failure;
 use crate::io::{LoopReady, Stream};
 
-pub(crate) type H2Sender = http2::SendRequest<RequestBody>;
+pub(crate) type H2Sender = http2::SendRequest<H2Body>;
+
+/// A request's body as an HTTP/2 connection takes it: a type of its own, so hyper's request
+/// channel is compiled separately for HTTP/2. Sharing HTTP/1's copy cost every HTTP/1 request,
+/// sync ones included, ~370 instructions: with a second caller, LLVM stopped inlining it.
+pub(crate) struct H2Body(RequestBody);
+
+impl Body for H2Body {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        Pin::new(&mut self.get_mut().0).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.0.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.0.size_hint()
+    }
+}
 
 /// hyper's executor for an HTTP/2 connection's tasks: the pool's own, on the loop's thread.
 #[derive(Clone)]
@@ -84,7 +106,7 @@ impl hyper::rt::Write for Io {
 /// default settings, as reqwest leaves them. Its handshake only queues the preface (the stream's
 /// TLS handshake is over), so it is ready at once.
 pub(crate) fn handshake(exec: LocalExec, io: Io) -> Result<(H2Sender, impl Future<Output = ()>), String> {
-    let handshake = http2::Builder::new(exec).handshake::<_, RequestBody>(io);
+    let handshake = http2::Builder::new(exec).handshake::<_, H2Body>(io);
     match futures_util::FutureExt::now_or_never(handshake) {
         Some(Ok((sender, connection))) => Ok((sender, async move {
             let _ = connection.await;
@@ -131,12 +153,12 @@ pub(crate) async fn send(mut sender: H2Sender, request: Request<RequestBody>, re
     if sender.ready().await.is_err() {
         return Err(Failure::Unsent(Box::new(request)));
     }
-    let response = sender.try_send_request(request);
+    let response = sender.try_send_request(request.map(H2Body));
     drop(sender);
     match response.await {
         Ok(response) => Ok(response),
         Err(mut error) => Err(match error.take_message() {
-            Some(request) => Failure::Unsent(Box::new(request)),
+            Some(request) => Failure::Unsent(Box::new(request.map(|body| body.0))),
             None => {
                 let error = error.into_error();
                 match (refusal(&error), resend) {
