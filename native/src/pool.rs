@@ -56,6 +56,15 @@
 //! as pyreqwest's does, except a stream whose head has arrived: its body outlives the client, as
 //! on pyreqwest, under its deadline, and its connection is closed (never pooled) once the body
 //! ends or the stream is closed.
+//!
+//! With `http2=True`, a connection over TLS runs its handshake to the end before taking a request,
+//! and one whose ALPN chose `h2` becomes its origin's one shared HTTP/2 connection (`h2conn.rs`):
+//! every request waiting on the origin starts on it at once, and so does each new one while it is
+//! open. Its requests are tasks of their own, so a timeout, a cancel or a stream closed early
+//! aborts just that task (resetting its stream) instead of shutting the socket down, and a failed
+//! request leaves the connection be. It is pooled as hyper-util pools one: each request it starts
+//! counts as its last use, and once it expires, or the pool keeps no more, the pool lets go of it,
+//! so it closes after its last request ends. Its socket is closed only once hyper has dropped it.
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
@@ -69,7 +78,9 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures_executor::{LocalPool, LocalSpawner};
+use futures_util::future::{AbortHandle, Abortable};
 use futures_util::task::LocalSpawnExt;
+use futures_util::FutureExt;
 use http::Request;
 use http::{HeaderMap, Version};
 use hyper::client::conn::http1;
@@ -84,14 +95,15 @@ use crate::body::RequestBody;
 use crate::connect::{ConnectOptions, ConnectSettings};
 use crate::cookie::Cookies;
 use crate::error::{error_chain, Failure};
+use crate::h2conn::{self, H2Sender, Io, LocalExec, Stamped};
 use crate::idle::IdlePolicy;
 use crate::io::{has_input, shutdown, Carrier, LoopReady, PlainSocket, Stream};
 use crate::limit::{checked_max_connections, Permits};
 use crate::mock::{self, Call, Core, Settings};
 use crate::proxy::{Proxies, Route};
 use crate::redirect::{Hop, Redirect};
-use crate::request::{connect_address, ClientConfig, DeadlineClock, OriginKey, Prepared, VerbHeaders};
-use crate::response::{fetch, send, Exchange, Fetched, Glue, Head, Sender};
+use crate::request::{as_h1, as_h2, connect_address, ClientConfig, DeadlineClock, OriginKey, Prepared, VerbHeaders};
+use crate::response::{fetch, fetch_h2, send, Exchange, Fetched, Glue, Head, Sender};
 use crate::stream::{BodyStream, Channel};
 use crate::tls::{tunnel_config, TlsSettings};
 
@@ -159,8 +171,11 @@ struct Meta {
     /// `Some` for a streamed request; boxed, so a buffered one stays small.
     stream: Option<Box<StreamMeta>>,
     /// With `read_timeout`: when the final response's head arrived (set by its `fetch`, or for a
-    /// stream by the pool).
+    /// stream by the pool), and over HTTP/2, when its body was last read (`Stamped`).
     head_at: Option<Rc<Cell<Option<Instant>>>>,
+    /// How often the server refused it over HTTP/2 and it was sent again (`h2conn::resend_copy`),
+    /// since it was made or last redirected.
+    resent: u8,
 }
 
 impl Meta {
@@ -189,12 +204,22 @@ struct StreamMeta {
 }
 
 /// What a streamed request's task reports, in order: its head, each chunk read ahead, its end.
+/// `sender` is its HTTP/1 connection's, free again; `None` over HTTP/2.
 enum StreamEvent {
     Head { slot: usize, status: u16, version: Version, headers: HeaderMap },
     /// A redirect to follow before any head: its connection is free again.
-    Hop { conn: usize, slot: usize, sender: Sender, redirect: Box<Redirect>, hop: Hop },
+    Hop { conn: usize, slot: usize, sender: Option<Sender>, redirect: Box<Redirect>, hop: Hop },
     Arrived(usize),
-    End { conn: usize, slot: usize, sender: Sender, result: Result<(), Failure> },
+    End { conn: usize, slot: usize, sender: Option<Sender>, result: Result<(), Failure> },
+}
+
+/// What became of a streamed request once its response's head arrived (`stream_response`).
+enum Streamed {
+    Hop(Box<Redirect>, Hop),
+    /// Before its head was reported: a redirect that can't be followed.
+    Failed(Failure),
+    /// Its body ended, read to its end or not.
+    Ended(Result<(), Failure>),
 }
 
 /// What a read is resolved with.
@@ -233,7 +258,8 @@ enum ReadCheck {
 struct Completion {
     conn: usize,
     slot: usize,
-    sender: Sender,
+    /// Its HTTP/1 connection's, free again; `None` over HTTP/2.
+    sender: Option<Sender>,
     result: Result<Fetched, Failure>,
     /// The request's redirect state, as `fetch` left it (the hop's, for a `Fetched::Hop`).
     redirect: Option<Box<Redirect>>,
@@ -260,6 +286,20 @@ struct Conn {
     current: Option<usize>,
     /// With `read_timeout`: when its socket was last readable while hyper was waiting to read.
     last_read: Option<Instant>,
+    /// `Some` once it is an HTTP/2 connection, which leaves `sender` and `current` be.
+    h2: Option<Box<H2Conn>>,
+}
+
+/// An HTTP/2 connection's requests, and its sender while the pool keeps it.
+struct H2Conn {
+    /// Cloned for each request it starts; `None` once the pool has let go of it (expired, one more
+    /// than it keeps, or closed by the server), which leaves its requests to finish, then hyper to
+    /// close it.
+    sender: Option<H2Sender>,
+    /// (slot, what aborts its task) for each request running on it.
+    streams: Vec<(usize, AbortHandle)>,
+    /// When it last started a request: hyper-util's `idle_at` for a shared connection.
+    idle_at: Instant,
 }
 
 struct Origin {
@@ -283,6 +323,8 @@ struct Origin {
     /// Slab slots waiting for a connection.
     waiting: VecDeque<usize>,
     connecting: usize,
+    /// Its shared HTTP/2 connection, while the pool keeps one.
+    h2: Option<usize>,
 }
 
 /// The asyncio loop's methods and Python's connection callbacks.
@@ -343,9 +385,16 @@ struct PoolState {
     is_closed: bool,
 }
 
-/// A finished proxy handshake: (conn, generation, what hyper talks through or the connection
+/// A finished handshake: (conn, generation, what hyper talks through next or the connection
 /// error's message).
-type Handshaken = (usize, u32, Result<Carrier<LoopReady>, String>);
+type Handshaken = (usize, u32, Result<Handshake, String>);
+
+enum Handshake {
+    /// A proxy's: the socket, or the TLS session to an `https://` proxy carrying a tunnel.
+    Proxy(Carrier<LoopReady>),
+    /// TLS's, for an `http2=True` client, whose ALPN says which protocol the stream speaks.
+    Tls(Stream<LoopReady>),
+}
 
 fn push<T>(cell: &Cell<Vec<T>>, item: T) {
     let mut items = cell.take();
@@ -355,6 +404,34 @@ fn push<T>(cell: &Cell<Vec<T>>, item: T) {
 
 fn stream_misused(what: &str) -> PyErr {
     PyRuntimeError::new_err(format!("internal error: {what}"))
+}
+
+/// A streamed request's response, its head in `parts`: its cookies stored, then a redirect to
+/// follow, else its head reported and its body read into `channel` as it arrives.
+async fn stream_response<B: hyper::body::Body<Data = Bytes, Error = hyper::Error> + Unpin>(
+    parts: &mut http::response::Parts,
+    body: B,
+    redirect: Option<Box<Redirect>>,
+    cookies: Option<Cookies>,
+    channel: &Channel,
+    events: &Rc<Cell<Vec<StreamEvent>>>,
+    slot: usize,
+) -> Streamed {
+    if let Some(cookies) = &cookies {
+        cookies.store(&parts.headers);
+    }
+    if let Some(mut state) = redirect {
+        match state.next(parts.status.as_u16(), &parts.headers) {
+            Ok(None) => {}
+            Ok(Some(hop)) => return Streamed::Hop(state, hop),
+            Err(failure) => return Streamed::Failed(failure),
+        }
+    }
+    let mut body = BodyStream::new(&mut parts.headers, body);
+    let headers = std::mem::take(&mut parts.headers);
+    push(events, StreamEvent::Head { slot, status: parts.status.as_u16(), version: parts.version, headers });
+    let result = channel.pump(&mut body, || push(events, StreamEvent::Arrived(slot))).await;
+    Streamed::Ended(result)
 }
 
 /// Whether `timer` still has something to time out: its slot or connection is the same one.
@@ -477,6 +554,7 @@ impl PoolState {
             idle: Vec::new(),
             waiting: VecDeque::new(),
             connecting: 0,
+            h2: None,
         });
         self.origins.len() - 1
     }
@@ -486,12 +564,16 @@ impl PoolState {
         let Some(mut sender) = self.conns[conn].sender.take() else {
             return Err(PyRuntimeError::new_err("internal error: an idle connection had no sender"));
         };
+        let http2 = self.config.http2;
         let Some(meta) = self.meta(slot) else {
             return Err(PyRuntimeError::new_err("internal error: a queued request was already started"));
         };
-        let Some(request) = meta.request.take() else {
+        let Some(mut request) = meta.request.take() else {
             return Err(PyRuntimeError::new_err("internal error: a queued request was already started"));
         };
+        if http2 {
+            as_h1(&mut request);
+        }
         let mut redirect = meta.redirect.take();
         let cookies = meta.cookies.clone();
         let channel = meta.stream.as_ref().map(|stream| stream.channel.clone());
@@ -503,7 +585,7 @@ impl PoolState {
                 .spawner
                 .spawn_local(async move {
                     let result = fetch(&mut sender, request, redirect.as_deref_mut(), cookies.as_ref(), head.as_deref()).await;
-                    push(&done, Completion { conn, slot, sender, result, redirect });
+                    push(&done, Completion { conn, slot, sender: Some(sender), result, redirect });
                 })
                 .map_err(|e| PyRuntimeError::new_err(e.to_string()));
         };
@@ -513,31 +595,133 @@ impl PoolState {
                 let response = match send(&mut sender, request).await {
                     Ok(response) => response,
                     // Before the head: a failure like any request's (re-queued if unsent).
-                    Err(failure) => return push(&done, Completion { conn, slot, sender, result: Err(failure), redirect }),
+                    Err(failure) => return push(&done, Completion { conn, slot, sender: Some(sender), result: Err(failure), redirect }),
                 };
-                if let Some(cookies) = &cookies {
-                    cookies.store(response.headers());
-                }
-                if let Some(mut state) = redirect {
-                    match state.next(response.status().as_u16(), response.headers()) {
-                        Ok(None) => {}
-                        Ok(Some(hop)) => return push(&events, StreamEvent::Hop { conn, slot, sender, redirect: state, hop }),
-                        Err(failure) => return push(&done, Completion { conn, slot, sender, result: Err(failure), redirect: None }),
-                    }
-                }
                 let (mut parts, incoming) = response.into_parts();
-                let mut body = BodyStream::new(&mut parts.headers, incoming);
-                let (status, version, headers) = (parts.status.as_u16(), parts.version, parts.headers);
-                push(&events, StreamEvent::Head { slot, status, version, headers });
-                let result = channel.pump(&mut body, || push(&events, StreamEvent::Arrived(slot))).await;
-                drop(body);
-                push(&events, StreamEvent::End { conn, slot, sender, result });
+                let streamed = stream_response(&mut parts, incoming, redirect, cookies, &channel, &events, slot).await;
+                let sender = Some(sender);
+                match streamed {
+                    Streamed::Hop(redirect, hop) => push(&events, StreamEvent::Hop { conn, slot, sender, redirect, hop }),
+                    Streamed::Failed(failure) => push(&done, Completion { conn, slot, sender, result: Err(failure), redirect: None }),
+                    Streamed::Ended(result) => push(&events, StreamEvent::End { conn, slot, sender, result }),
+                }
             })
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
+    /// Run `slot`'s request on HTTP/2 connection `conn`, as a task the pool can abort.
+    fn start_h2(&mut self, conn: usize, slot: usize) -> PyResult<()> {
+        let Some(sender) = self.conns[conn].h2.as_ref().and_then(|h2| h2.sender.clone()) else {
+            return Err(PyRuntimeError::new_err("internal error: an HTTP/2 connection had no sender"));
+        };
+        let Some(meta) = self.meta(slot) else {
+            return Err(PyRuntimeError::new_err("internal error: a queued request was already started"));
+        };
+        let Some(mut request) = meta.request.take() else {
+            return Err(PyRuntimeError::new_err("internal error: a queued request was already started"));
+        };
+        as_h2(&mut request);
+        let resend = h2conn::resend_copy(&request, meta.resent);
+        let mut redirect = meta.redirect.take();
+        let cookies = meta.cookies.clone();
+        let channel = meta.stream.as_ref().map(|stream| stream.channel.clone());
+        let head = meta.head_at.clone();
+        let done = self.done.clone();
+        let (abort, registration) = AbortHandle::new_pair();
+        let spawned = match channel {
+            None => self.spawner.spawn_local(
+                Abortable::new(
+                    async move {
+                        let result = fetch_h2(sender, request, resend, redirect.as_deref_mut(), cookies.as_ref(), head).await;
+                        push(&done, Completion { conn, slot, sender: None, result, redirect });
+                    },
+                    registration,
+                )
+                .map(drop),
+            ),
+            Some(channel) => {
+                let events = self.stream_events.clone();
+                self.spawner.spawn_local(
+                    Abortable::new(
+                        async move {
+                            let response = match h2conn::send(sender, request, resend).await {
+                                Ok(response) => response,
+                                Err(failure) => return push(&done, Completion { conn, slot, sender: None, result: Err(failure), redirect }),
+                            };
+                            let (mut parts, body) = response.into_parts();
+                            let body = Stamped { body, at: head };
+                            match stream_response(&mut parts, body, redirect, cookies, &channel, &events, slot).await {
+                                Streamed::Hop(redirect, hop) => push(&events, StreamEvent::Hop { conn, slot, sender: None, redirect, hop }),
+                                Streamed::Failed(failure) => push(&done, Completion { conn, slot, sender: None, result: Err(failure), redirect: None }),
+                                Streamed::Ended(result) => push(&events, StreamEvent::End { conn, slot, sender: None, result }),
+                            }
+                        },
+                        registration,
+                    )
+                    .map(drop),
+                )
+            }
+        };
+        spawned.map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        if let Some(h2) = self.conns[conn].h2.as_mut() {
+            h2.streams.push((slot, abort));
+        }
+        Ok(())
+    }
+
+    /// Whether HTTP/2 connection `conn` can take another request at `now`, which then counts as
+    /// its last use; one that can't is let go (hyper-util's checkout of a shared connection).
+    fn h2_checkout(&mut self, conn: usize, now: Instant) -> bool {
+        let policy = &self.idle_policy;
+        let open = self.conns[conn].h2.as_mut().filter(|h2| h2.sender.as_ref().is_some_and(|sender| !sender.is_closed()) && !policy.expired(h2.idle_at, now));
+        match open {
+            Some(h2) => {
+                h2.idle_at = now;
+                true
+            }
+            None => {
+                self.h2_close(conn);
+                false
+            }
+        }
+    }
+
+    /// Let go of HTTP/2 connection `conn`: no new request starts on it, and once its last one
+    /// ends hyper closes it (GOAWAY), then drops its socket, which `closed` reports.
+    fn h2_close(&mut self, conn: usize) {
+        let c = &mut self.conns[conn];
+        if let Some(h2) = c.h2.as_mut() {
+            h2.sender = None;
+        }
+        let origin = &mut self.origins[c.origin];
+        if origin.h2 == Some(conn) {
+            origin.h2 = None;
+        }
+    }
+
+    /// `slot`'s request on HTTP/2 connection `conn` is over: it leaves the connection's list.
+    fn h2_forget(&mut self, conn: usize, slot: usize) -> Option<AbortHandle> {
+        let streams = &mut self.conns.get_mut(conn)?.h2.as_mut()?.streams;
+        let at = streams.iter().position(|(running, _)| *running == slot)?;
+        Some(streams.swap_remove(at).1)
+    }
+
+    /// Abort `slot`'s request's task on HTTP/2 connection `conn`, which resets its stream once the
+    /// executor next runs; the task reports nothing more.
+    fn h2_abort(&mut self, conn: usize, slot: usize) {
+        if let Some(abort) = self.h2_forget(conn, slot) {
+            abort.abort();
+        }
+    }
+
     /// Start `slot`'s request on an idle connection to `origin` (`true`), or queue it for one.
     fn place(&mut self, py: Python<'_>, slot: usize, origin: usize, now: Instant) -> PyResult<bool> {
+        if let Some(conn) = self.origins[origin].h2 {
+            if self.h2_checkout(conn, now) {
+                self.start_h2(conn, slot)?;
+                return Ok(true);
+            }
+        }
         match self.checkout(py, origin, now)? {
             Some(conn) => {
                 self.start(conn, slot)?;
@@ -594,6 +778,7 @@ impl PoolState {
                         ready: None,
                         current: None,
                         last_read: None,
+                        h2: None,
                     });
                     self.conns.len() - 1
                 }
@@ -623,9 +808,14 @@ impl PoolState {
         c.sender = None;
         c.ready = None;
         c.current = None;
+        c.h2 = None;
         c.fd = -1;
         c.generation = c.generation.wrapping_add(1);
-        self.origins[origin].idle.retain(|(i, _)| *i != conn);
+        let o = &mut self.origins[origin];
+        o.idle.retain(|(i, _)| *i != conn);
+        if o.h2 == Some(conn) {
+            o.h2 = None;
+        }
         self.event_loop.close_conn.call1(py, (conn,))?;
         Ok(origin)
     }
@@ -641,9 +831,24 @@ impl PoolState {
     /// shuts the connection down (TLS's close_notify included) as reqwest's would; only then is
     /// the descriptor closed, so the driver can't touch a number a new socket has reused.
     fn expire(&mut self, py: Python<'_>, conn: usize) -> PyResult<()> {
+        if self.conns[conn].h2.is_some() {
+            self.h2_close(conn);
+            return Ok(());
+        }
         self.conns[conn].sender = None;
         self.exec.run_until_stalled();
         self.retire(py, conn)
+    }
+
+    /// Start the idle reaper, if it isn't running, from `now`.
+    fn start_reaper(&mut self, py: Python<'_>, now: Instant) -> PyResult<()> {
+        if self.reap_at.is_none() {
+            if let Some(at) = self.idle_policy.next_reap(now) {
+                self.reap_at = Some(at);
+                self.arm(py, at)?;
+            }
+        }
+        Ok(())
     }
 
     /// Pool a free connection, or close it if its origin already holds as many idle ones as
@@ -656,13 +861,7 @@ impl PoolState {
         }
         let now = Instant::now();
         self.origins[origin].idle.push((conn, now));
-        if self.reap_at.is_none() {
-            if let Some(at) = self.idle_policy.next_reap(now) {
-                self.reap_at = Some(at);
-                self.arm(py, at)?;
-            }
-        }
-        Ok(())
+        self.start_reaper(py, now)
     }
 
     /// A free connection: give it the next request waiting on its origin, else pool it.
@@ -716,7 +915,17 @@ impl PoolState {
         for conn in expired {
             self.expire(py, conn)?;
         }
-        let any_idle = self.origins.iter().any(|o| !o.idle.is_empty());
+        let conns = &self.conns;
+        let expired_h2: Vec<usize> = self
+            .origins
+            .iter()
+            .filter_map(|o| o.h2)
+            .filter(|&conn| conns[conn].h2.as_ref().is_some_and(|h2| self.idle_policy.expired(h2.idle_at, now)))
+            .collect();
+        for conn in expired_h2 {
+            self.h2_close(conn);
+        }
+        let any_idle = self.origins.iter().any(|o| !o.idle.is_empty() || o.h2.is_some());
         self.reap_at = if any_idle { self.idle_policy.next_reap(now) } else { None };
         Ok(())
     }
@@ -882,19 +1091,32 @@ impl PoolState {
         self.retire(py, conn)
     }
 
+    /// Whether `slot`'s request timed out or was given up on while its redirect came back: it
+    /// ends there, instead of following it.
+    fn abandoned(&mut self, py: Python<'_>, slot: usize) -> PyResult<bool> {
+        if !self.meta(slot).is_none_or(|meta| meta.timed_out || meta.cancelled) {
+            return Ok(false);
+        }
+        if let Some(meta) = self.release(slot) {
+            self.deliver(py, &meta, Err(Failure::Timeout))?;
+        }
+        Ok(true)
+    }
+
     /// `slot`'s request got a redirect to follow on `conn`: the connection is free again, and the
     /// hop's request queues on its own origin, keeping the slot, its Future and its deadline. A
     /// request that timed out or was given up on meanwhile ends there instead.
     fn hop(&mut self, py: Python<'_>, conn: usize, slot: usize, sender: Sender, redirect: Box<Redirect>, hop: Hop) -> PyResult<()> {
-        let abandoned = self.meta(slot).is_none_or(|meta| meta.timed_out || meta.cancelled);
-        if abandoned {
+        if self.abandoned(py, slot)? {
             drop(sender);
-            if let Some(meta) = self.release(slot) {
-                self.deliver(py, &meta, Err(Failure::Timeout))?;
-            }
             return self.retire(py, conn);
         }
         self.release_connection(py, conn, sender)?;
+        self.follow(py, slot, redirect, hop)
+    }
+
+    /// The hop's request queues on its own origin (see `hop`).
+    fn follow(&mut self, py: Python<'_>, slot: usize, redirect: Box<Redirect>, hop: Hop) -> PyResult<()> {
         let prepared = match self.config.hop(py, &self.glue, &redirect, hop) {
             Ok(prepared) => prepared,
             Err(error) => {
@@ -910,14 +1132,73 @@ impl PoolState {
         meta.redirect = Some(redirect);
         meta.cookies = prepared.cookies;
         meta.origin = origin;
+        meta.resent = 0;
         self.place(py, slot, origin, Instant::now()).map(drop)
     }
 
-    /// A streamed request's body ended: its connection goes back to the pool if it's still good,
-    /// and the slot goes once Python has closed the stream.
-    fn stream_end(&mut self, py: Python<'_>, conn: usize, slot: usize, sender: Sender, result: Result<(), Failure>) -> PyResult<()> {
+    /// `slot`'s request is to go out again (`request`): hyper handed it back unsent from an HTTP/2
+    /// connection, or the server refused it (`refused`, which counts towards the two resends
+    /// reqwest allows). Placed afresh, unless it timed out or was given up on meanwhile.
+    fn resend(&mut self, py: Python<'_>, slot: usize, request: Request<RequestBody>, redirect: Option<Box<Redirect>>, refused: bool) -> PyResult<()> {
+        match self.meta(slot) {
+            Some(meta) if !meta.timed_out && !meta.cancelled => {
+                meta.request = Some(request);
+                meta.redirect = redirect;
+                meta.resent += u8::from(refused);
+                let origin = meta.origin;
+                self.place(py, slot, origin, Instant::now()).map(drop)
+            }
+            _ => {
+                if let Some(meta) = self.release(slot) {
+                    let result = if meta.timed_out { Err(Failure::Timeout) } else { Err(Failure::Unsent(Box::new(request))) };
+                    self.deliver(py, &meta, result)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// `slot`'s request on HTTP/2 connection `conn` finished: its response or failure goes to its
+    /// caller, or it follows a redirect or goes out again. The connection stays, whatever failed.
+    fn h2_finished(&mut self, py: Python<'_>, conn: usize, slot: usize, result: Result<Fetched, Failure>, redirect: Option<Box<Redirect>>) -> PyResult<()> {
+        self.h2_forget(conn, slot);
+        let result = match (result, redirect) {
+            (Ok(Fetched::Hop(hop)), Some(redirect)) => {
+                if self.abandoned(py, slot)? {
+                    return Ok(());
+                }
+                return self.follow(py, slot, redirect, hop);
+            }
+            (Err(Failure::Unsent(request)), redirect) => {
+                // Its connection has stopped taking requests.
+                self.h2_close(conn);
+                return self.resend(py, slot, *request, redirect, false);
+            }
+            (Err(Failure::Refused { request, goaway }), redirect) => {
+                if goaway {
+                    self.h2_close(conn);
+                }
+                return self.resend(py, slot, *request, redirect, true);
+            }
+            (Ok(Fetched::Head(head)), _) => Ok(head),
+            (Ok(Fetched::Hop(_)), None) => Err(Failure::Transport("internal error: a redirect lost its state".to_owned())),
+            (Err(failure), _) => Err(failure),
+        };
+        let Some(meta) = self.release(slot) else { return Ok(()) };
+        let result = if meta.timed_out { Err(Failure::Timeout) } else { result };
+        self.deliver(py, &meta, result)
+    }
+
+    /// A streamed request's body ended: its connection goes back to the pool if it's still good
+    /// (an HTTP/2 one, `sender` `None`, just stays), and the slot goes once Python has closed the
+    /// stream.
+    fn stream_end(&mut self, py: Python<'_>, conn: usize, slot: usize, sender: Option<Sender>, result: Result<(), Failure>) -> PyResult<()> {
         let Some(c) = self.conns.get_mut(conn) else { return Ok(()) };
-        c.current = None;
+        if sender.is_some() {
+            c.current = None;
+        } else {
+            self.h2_forget(conn, slot);
+        }
         let (healthy, closed, permit) = match self.meta(slot) {
             Some(meta) => {
                 let healthy = result.is_ok() && !meta.timed_out && !meta.cancelled;
@@ -940,6 +1221,7 @@ impl PoolState {
         } else {
             self.stream_progress(py, slot)?;
         }
+        let Some(sender) = sender else { return Ok(()) };
         if !healthy {
             drop(sender);
             return self.retire(py, conn);
@@ -979,17 +1261,24 @@ impl PoolState {
             for event in stream_events {
                 match event {
                     StreamEvent::Head { slot, status, version, headers } => self.stream_head(py, slot, status, version, headers)?,
-                    StreamEvent::Hop { conn, slot, sender, redirect, hop } => {
+                    StreamEvent::Hop { conn, slot, sender: Some(sender), redirect, hop } => {
                         if let Some(c) = self.conns.get_mut(conn) {
                             c.current = None;
                             self.hop(py, conn, slot, sender, redirect, hop)?;
                         }
+                    }
+                    StreamEvent::Hop { conn, slot, sender: None, redirect, hop } => {
+                        self.h2_finished(py, conn, slot, Ok(Fetched::Hop(hop)), Some(redirect))?;
                     }
                     StreamEvent::Arrived(slot) => self.stream_progress(py, slot)?,
                     StreamEvent::End { conn, slot, sender, result } => self.stream_end(py, conn, slot, sender, result)?,
                 }
             }
             for Completion { conn, slot, sender, result, redirect } in finished {
+                let Some(sender) = sender else {
+                    self.h2_finished(py, conn, slot, result, redirect)?;
+                    continue;
+                };
                 let Some(c) = self.conns.get_mut(conn) else { continue };
                 c.current = None;
                 let result = match (result, redirect) {
@@ -1026,7 +1315,7 @@ impl PoolState {
         if let Some(config) = &self.tls_config {
             return Ok(config.clone());
         }
-        let config = self.tls.client_config()?;
+        let config = self.tls.client_config(self.config.http2)?;
         self.tls_config = Some(config.clone());
         Ok(config)
     }
@@ -1066,17 +1355,44 @@ impl PoolState {
 
     /// Socket `fd` is connected to the origin, directly or through a finished proxy handshake
     /// (`carrier`, over it): set up TLS (when requests go over TLS) and hyper's connection over
-    /// it, and give it a request.
+    /// it, and give it a request. An `http2=True` client's TLS handshake runs to its end first
+    /// (`Handshake::Tls`), so ALPN can say which protocol hyper speaks, and the connection counts
+    /// as connecting until then.
     fn establish(&mut self, py: Python<'_>, conn: usize, fd: RawFd, ready: LoopReady, carrier: Carrier<LoopReady>) -> PyResult<()> {
+        let stream = match self.stream(conn, carrier) {
+            Ok(stream) => stream,
+            Err(message) => return self.abandon(py, conn, Failure::Transport(message)),
+        };
+        if !self.config.http2 || matches!(stream, Stream::Plain(_)) {
+            return self.serve(py, conn, fd, ready, stream);
+        }
+        let generation = self.conns[conn].generation;
+        let c = &mut self.conns[conn];
+        c.fd = fd;
+        c.ready = Some(ready);
+        c.state = State::Handshaking;
+        let handshaken = self.handshaken.clone();
+        self.spawner
+            .spawn_local(async move {
+                let mut stream = stream;
+                let result = stream.handshake().await.map(|()| Handshake::Tls(stream)).map_err(|e| error_chain(&e));
+                push(&handshaken, (conn, generation, result));
+            })
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    /// hyper's connection over `stream` (`conn`'s, connected, its TLS handshake under way or
+    /// over): HTTP/2 if ALPN chose it, else HTTP/1.1, then give it a request.
+    fn serve(&mut self, py: Python<'_>, conn: usize, fd: RawFd, ready: LoopReady, stream: Stream<LoopReady>) -> PyResult<()> {
         let origin = self.conns[conn].origin;
         let generation = self.conns[conn].generation;
         self.origins[origin].connecting = self.origins[origin].connecting.saturating_sub(1);
+        if stream.negotiated_h2() {
+            return self.serve_h2(py, conn, fd, ready, stream);
+        }
         // http1's handshake does no I/O: it is ready on the first poll. The TLS handshake
         // happens lazily, driven by the first request's write and reads.
-        let handshake = self.stream(conn, carrier).and_then(|stream| {
-            futures_executor::block_on(http1::Builder::new().title_case_headers(true).handshake(stream))
-                .map_err(|e| error_chain(&e))
-        });
+        let handshake = futures_executor::block_on(http1::Builder::new().title_case_headers(true).handshake(stream)).map_err(|e| error_chain(&e));
         let (sender, driver) = match handshake {
             Ok(pair) => pair,
             Err(message) => {
@@ -1098,6 +1414,41 @@ impl PoolState {
         c.sender = Some(sender);
         c.state = State::Ready;
         self.dispatch(py, conn)
+    }
+
+    /// `conn` negotiated HTTP/2: every request waiting on its origin starts on it (or on the
+    /// origin's shared connection, if another got there first, and this one is closed unused),
+    /// then the pool keeps it as the origin's shared connection, if it keeps one.
+    fn serve_h2(&mut self, py: Python<'_>, conn: usize, fd: RawFd, ready: LoopReady, stream: Stream<LoopReady>) -> PyResult<()> {
+        let origin = self.conns[conn].origin;
+        let generation = self.conns[conn].generation;
+        let io = Io { stream, closed: self.closed.clone(), conn, generation };
+        let (sender, connection) = match h2conn::handshake(LocalExec(self.spawner.clone()), io) {
+            Ok(pair) => pair,
+            Err(message) => {
+                self.drop_connection(py, conn)?;
+                return self.fail_waiting(py, origin, Failure::Transport(message));
+            }
+        };
+        self.spawner.spawn_local(connection).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let now = Instant::now();
+        let c = &mut self.conns[conn];
+        c.fd = fd;
+        c.ready = Some(ready);
+        c.state = State::Ready;
+        c.h2 = Some(Box::new(H2Conn { sender: Some(sender), streams: Vec::new(), idle_at: now }));
+        let existing = self.origins[origin].h2;
+        let shared = existing.filter(|&other| self.h2_checkout(other, now));
+        let target = shared.unwrap_or(conn);
+        while let Some(slot) = self.origins[origin].waiting.pop_front() {
+            self.start_h2(target, slot)?;
+        }
+        if shared.is_some() || self.is_closed || !self.idle_policy.pools() || !self.idle_policy.has_room(self.origins[origin].idle.len()) {
+            self.h2_close(conn);
+            return Ok(());
+        }
+        self.origins[origin].h2 = Some(conn);
+        self.start_reaper(py, now)
     }
 
     /// Python connected `conn`'s socket `fd` (to the origin, or its proxy); `resolved` is the
@@ -1137,21 +1488,23 @@ impl PoolState {
         let handshaken = self.handshaken.clone();
         self.spawner
             .spawn_local(async move {
-                let result = handshake.run(PlainSocket::new(fd, ready)).await;
+                let result = handshake.run(PlainSocket::new(fd, ready)).await.map(Handshake::Proxy);
                 push(&handshaken, (conn, generation, result));
             })
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         self.run(py)
     }
 
-    /// `conn`'s proxy handshake finished: on to TLS and hyper, or the connection is given up.
-    fn handshake_finished(&mut self, py: Python<'_>, conn: usize, generation: u32, result: Result<Carrier<LoopReady>, String>) -> PyResult<()> {
+    /// `conn`'s proxy handshake finished (on to TLS and hyper), or its TLS handshake (on to
+    /// hyper), or the connection is given up.
+    fn handshake_finished(&mut self, py: Python<'_>, conn: usize, generation: u32, result: Result<Handshake, String>) -> PyResult<()> {
         let Some(c) = self.conns.get(conn).filter(|c| c.generation == generation && c.state == State::Handshaking) else {
             return Ok(());
         };
         let (fd, ready) = (c.fd, c.ready.clone());
         match (result, ready) {
-            (Ok(carrier), Some(ready)) => self.establish(py, conn, fd, ready, carrier),
+            (Ok(Handshake::Proxy(carrier)), Some(ready)) => self.establish(py, conn, fd, ready, carrier),
+            (Ok(Handshake::Tls(stream)), Some(ready)) => self.serve(py, conn, fd, ready, stream),
             (Err(message), _) => self.abandon(py, conn, Failure::Transport(message)),
             (Ok(_), None) => self.abandon(py, conn, Failure::Transport("internal error: a proxied connection lost its socket".to_owned())),
         }
@@ -1192,13 +1545,29 @@ impl PoolState {
         }
     }
 
+    /// Time a request out on HTTP/2 connection `conn`: its task is aborted, and it ends as the
+    /// task would have reported it (a stream whose head has arrived ends its body).
+    fn h2_time_out(&mut self, py: Python<'_>, conn: usize, slot: usize) -> PyResult<()> {
+        self.h2_abort(conn, slot);
+        if self.meta(slot).and_then(|meta| meta.stream.as_ref()).is_some_and(|stream| stream.head) {
+            return self.stream_end(py, conn, slot, None, Err(Failure::Timeout));
+        }
+        if let Some(meta) = self.release(slot) {
+            self.deliver(py, &meta, Err(Failure::Timeout))?;
+        }
+        Ok(())
+    }
+
     /// Time a request out: one in flight has its socket shut down, which fails hyper's I/O and
-    /// is reported as the timeout; one still waiting for a connection, or for a
-    /// `max_connections` slot before that, fails here.
+    /// is reported as the timeout (over HTTP/2, `h2_time_out`); one still waiting for a
+    /// connection, or for a `max_connections` slot before that, fails here.
     fn time_out(&mut self, py: Python<'_>, slot: usize) -> PyResult<()> {
         if let Some(conn) = self.running(slot) {
             if let Some(meta) = self.meta(slot) {
                 meta.timed_out = true;
+            }
+            if self.conns[conn].h2.is_some() {
+                return self.h2_time_out(py, conn, slot);
             }
             shutdown(self.conns[conn].fd);
         } else if let Some(origin) = self.meta(slot).map(|meta| meta.origin) {
@@ -1216,7 +1585,8 @@ impl PoolState {
     }
 
     /// Where `slot`'s `read_timeout` stands: before its head, its deadline from the start has
-    /// passed; after, the body's gap runs from the head or the last read of its socket.
+    /// passed; after, the body's gap runs from the head or the last read of its socket (over
+    /// HTTP/2, of its own stream, which `head_at` then holds).
     fn read_check(&self, slot: usize, now: Instant) -> ReadCheck {
         let (Some(timeout), Some(meta)) = (self.connect.read_timeout, self.slots.get(slot).and_then(|entry| entry.meta.as_ref())) else {
             return ReadCheck::Done;
@@ -1226,7 +1596,8 @@ impl PoolState {
             return ReadCheck::Done;
         }
         let Some(conn) = self.running(slot) else { return ReadCheck::Done };
-        let from = self.conns[conn].last_read.map_or(head, |read| read.max(head));
+        let c = &self.conns[conn];
+        let from = if c.h2.is_some() { head } else { c.last_read.map_or(head, |read| read.max(head)) };
         match self.clock.deadline(from, timeout) {
             Some(due) if due > now => ReadCheck::Until(due),
             Some(_) => ReadCheck::Expired,
@@ -1266,8 +1637,9 @@ impl PoolState {
         self.run(py)
     }
 
+    /// The connection `slot`'s request runs on, if it has started.
     fn running(&self, slot: usize) -> Option<usize> {
-        self.conns.iter().position(|c| c.current == Some(slot))
+        self.conns.iter().position(|c| c.current == Some(slot) || c.h2.as_ref().is_some_and(|h2| h2.streams.iter().any(|(running, _)| *running == slot)))
     }
 
     fn cancel(&mut self, py: Python<'_>, fut: &Bound<'_, PyAny>) -> PyResult<()> {
@@ -1288,13 +1660,23 @@ impl PoolState {
                 return self.regrant(py);
             }
         }
-        let found = self.conns.iter().find_map(|c| c.current.filter(|s| is_fut(&self.slots, *s)));
+        let slots = &self.slots;
+        let found = self.conns.iter().find_map(|c| {
+            let h2 = c.h2.as_ref().map(|h2| h2.streams.iter().map(|(slot, _)| *slot)).into_iter().flatten();
+            c.current.into_iter().chain(h2).find(|slot| is_fut(slots, *slot))
+        });
         if let Some(slot) = found {
             if let Some(meta) = self.meta(slot) {
                 meta.cancelled = true;
             }
             if let Some(conn) = self.running(slot) {
-                shutdown(self.conns[conn].fd);
+                if self.conns[conn].h2.is_some() {
+                    // Nothing more comes of it: its slot goes now.
+                    self.h2_abort(conn, slot);
+                    self.release(slot);
+                } else {
+                    shutdown(self.conns[conn].fd);
+                }
             }
         }
         self.run(py)
@@ -1408,6 +1790,7 @@ impl PoolState {
             permit: false,
             stream: None,
             head_at: self.connect.read_timeout.map(|_| Rc::default()),
+            resent: 0,
         };
         let (slot, generation) = self.alloc(meta);
         self.enqueue(py, slot, generation, origin, started, deadline)?;
@@ -1471,6 +1854,7 @@ impl PoolState {
                 timeout,
             })),
             head_at: self.connect.read_timeout.map(|_| Rc::default()),
+            resent: 0,
         };
         let (slot, generation) = self.alloc(meta);
         Ok((slot, generation, request_info))
@@ -1539,6 +1923,12 @@ impl PoolState {
             self.release(slot);
             return self.regrant(py);
         };
+        if self.conns[conn].h2.is_some() {
+            // Its task is aborted, which resets its stream; the connection stays.
+            self.h2_abort(conn, slot);
+            self.release(slot);
+            return self.run(py);
+        }
         if let Some(meta) = self.meta(slot) {
             meta.cancelled = true;
             if let Some(stream) = &meta.stream {
@@ -1589,12 +1979,22 @@ impl PoolState {
             }
         }
         // Every other connection is cut off and its tasks run to their end before its socket is
-        // closed, so none can touch the descriptor's number once a new socket reuses it.
+        // closed, so none can touch the descriptor's number once a new socket reuses it. An
+        // HTTP/2 connection a stream reads on is let go, its other requests' tasks aborted.
         let slots = &self.slots;
-        let reading_on = |c: &Conn| c.current.is_some_and(|slot| slots[slot].meta.is_some());
-        let cut: Vec<usize> = (0..self.conns.len()).filter(|&conn| self.conns[conn].state != State::Dead && !reading_on(&self.conns[conn])).collect();
+        let live = |slot: usize| slots[slot].meta.is_some();
+        let reading_on = |c: &Conn| c.current.is_some_and(live) || c.h2.as_ref().is_some_and(|h2| h2.streams.iter().any(|(slot, _)| live(*slot)));
+        let (cut, kept): (Vec<usize>, Vec<usize>) =
+            (0..self.conns.len()).filter(|&conn| self.conns[conn].state != State::Dead).partition(|&conn| !reading_on(&self.conns[conn]));
         for &conn in &cut {
             self.cut_off(conn);
+        }
+        for conn in kept {
+            let given_up: Vec<usize> = self.conns[conn].h2.iter().flat_map(|h2| h2.streams.iter().map(|(slot, _)| *slot)).filter(|&slot| self.slots[slot].meta.is_none()).collect();
+            for slot in given_up {
+                self.h2_abort(conn, slot);
+            }
+            self.h2_close(conn);
         }
         self.exec.run_until_stalled();
         for &conn in &cut {
@@ -1648,7 +2048,7 @@ pub(crate) struct Pool {
 impl Pool {
     #[new]
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (base_url, default_headers, user_agent, https_only, cookie_store, follow_redirects, max_redirects, root_certificates, identity_pem, min_tls_version, max_tls_version, danger_accept_invalid_certs, timeout, pool_idle_timeout, pool_max_idle_per_host, max_connections, pool_timeout, proxy, no_proxy, glue, connect, event_loop, spawn_connect, close_conn))]
+    #[pyo3(signature = (base_url, default_headers, user_agent, https_only, cookie_store, follow_redirects, max_redirects, root_certificates, identity_pem, min_tls_version, max_tls_version, danger_accept_invalid_certs, http2, timeout, pool_idle_timeout, pool_max_idle_per_host, max_connections, pool_timeout, proxy, no_proxy, glue, connect, event_loop, spawn_connect, close_conn))]
     fn new(
         py: Python<'_>,
         base_url: Option<&str>,
@@ -1663,6 +2063,7 @@ impl Pool {
         min_tls_version: Option<&str>,
         max_tls_version: Option<&str>,
         danger_accept_invalid_certs: bool,
+        http2: bool,
         timeout: Option<Duration>,
         pool_idle_timeout: Option<Duration>,
         pool_max_idle_per_host: Option<usize>,
@@ -1688,7 +2089,8 @@ impl Pool {
             config: ClientConfig::new(base_url, default_headers, user_agent, https_only)?
                 .with_proxies(Proxies::new(proxy, no_proxy)?)
                 .with_redirects(follow_redirects, max_redirects)
-                .with_cookies(cookie_store),
+                .with_cookies(cookie_store)
+                .with_http2(http2),
             connect: connect.settings.clone(),
             tls: TlsSettings::new(
                 &root_certificates,

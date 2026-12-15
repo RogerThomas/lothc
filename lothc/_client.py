@@ -60,6 +60,8 @@ class HTTPClient:
         "OPTIONS",
     })
     _default_retry_statuses: ClassVar[frozenset[int]] = frozenset({429, 500, 502, 503, 504})
+    # Whether the native transport speaks HTTP/2: `native="auto"` keeps it for `http2=True`.
+    _native_http2: ClassVar[bool] = True
 
     _settings: _TransportSettings
     _transport: _PyreqwestTransport | _NativeTransport
@@ -168,9 +170,8 @@ class HTTPClient:
 
         `native` picks the transport. `"auto"` (the default) uses lothc's native transport, about
         twice as fast on `get(into=Struct)` in lothc's benchmarks, on Linux and macOS, and
-        pyreqwest on Windows or with `http2=True`, which native doesn't support yet. `"off"`
-        always uses pyreqwest; `"on"` always uses native, raising `NotImplementedError` here on
-        Windows or with `http2=True`. `lothc.testing`'s mocker intercepts either.
+        pyreqwest on Windows. `"off"` always uses pyreqwest; `"on"` always uses native, raising
+        `NotImplementedError` here on Windows. `lothc.testing`'s mocker intercepts either.
 
         `raises` is the `HTTPResponseError` subclass, or sequence of them, a 4xx/5xx may be raised
         as (each verb's own `raises=` replaces it): the first, in order, whose `status=` covers the
@@ -227,7 +228,9 @@ class HTTPClient:
         )
         # `native=`, or the private test-only `LOTHC_TRANSPORT`, which wins over it.
         transport = (
-            _NativeTransport if _uses_native_transport(self._settings) else _PyreqwestTransport
+            _NativeTransport
+            if _uses_native_transport(self._settings, native_http2=self._native_http2)
+            else _PyreqwestTransport
         )
         self._transport = transport(
             self._settings,

@@ -4,12 +4,11 @@ hasn't ported is a `NotImplementedError` naming it, at construction for a settin
 anything else.
 `test_transport_wire_parity.py` covers what it does support.
 
-The transport a client got shows through `http2=True`: the native transport is HTTP/1.1 by design,
-so under `native="on"` it refuses that at construction, which stays true as other settings get
-ported. `"auto"` hands `http2=True` to pyreqwest instead, so its tests tell the transports apart by
-how each words a connection error. `LOTHC_TRANSPORT` (`task test-native`'s and
-`task test-pyreqwest`'s override, which wins over `native=`) is unset for every test here, and set
-again by the ones about it, so each runs the same under every task.
+The transport a client got shows through how each words a connection error, and for
+`SyncHTTPClient` through `http2=True`, which its native transport refuses under `native="on"`
+until it speaks HTTP/2 (`"auto"` hands it to pyreqwest instead). `LOTHC_TRANSPORT`
+(`task test-native`'s and `task test-pyreqwest`'s override, which wins over `native=`) is unset
+for every test here, and set again by the ones about it, so each runs the same under every task.
 """
 
 import asyncio
@@ -59,10 +58,19 @@ def _invalid_modes() -> list[object]:
     return ["yes", True]
 
 
+def _http2_selections() -> list[tuple[dict[str, Any], str]]:
+    """(the client's `native=`, the transport it gets with `http2=True`)."""
+    return [
+        ({"native": "on"}, "on"),
+        ({}, "on"),
+        ({"native": "auto"}, "on"),
+        ({"native": "off"}, "off"),
+    ]
+
+
 async def _connection_error(selection: dict[str, Any]) -> str:
     """What a request to a closed port raises, as text: the two transports word it differently
-    (CLAUDE.md), which tells them apart where `http2=True`, which `"auto"` hands to pyreqwest,
-    can't."""
+    (CLAUDE.md)."""
     async with HTTPClient(base_url="http://127.0.0.1:1/", **selection) as client:
         with pytest.raises(HTTPConnectionError) as caught:
             await client.get("items/7")
@@ -79,9 +87,15 @@ def _sync_connection_error(selection: dict[str, Any]) -> str:
 
 
 @_native_only
-def test_native_on_selects_the_native_transport() -> None:
-    with pytest.raises(NotImplementedError, match="http2= is not supported by the native"):
-        HTTPClient(http2=True, native="on")
+@pytest.mark.parametrize(
+    ("selection", "native"), _http2_selections(), ids=["native-on", "default", "auto", "native-off"]
+)
+async def test_http2_selects_the_native_transport_unless_native_is_off(
+    selection: dict[str, Any], native: str
+) -> None:
+    error = await _connection_error({"http2": True, **selection})
+
+    assert error == await _connection_error({"native": native})
 
 
 @_native_only
@@ -106,18 +120,6 @@ def test_sync_auto_or_the_default_selects_the_native_transport(selection: dict[s
 
     assert error == _sync_connection_error({"native": "on"})
     assert error != _sync_connection_error({"native": "off"})
-
-
-@pytest.mark.parametrize(
-    "selection", _pyreqwest_selections(), ids=["native-off", "default", "auto"]
-)
-async def test_native_off_or_auto_with_http2_selects_pyreqwest(
-    selection: dict[str, Any], base_url: str
-) -> None:
-    async with HTTPClient(base_url=base_url, http2=True, **selection) as client:
-        result = await client.get("items/7", into=dict)
-
-    assert result.data == {"id": 7, "name": "item-7"}
 
 
 @pytest.mark.parametrize(
@@ -149,11 +151,13 @@ def test_sync_an_invalid_native_mode_is_rejected(native: object) -> None:
 
 
 @_native_only
-def test_the_transport_override_wins_over_native_off(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_transport_override_wins_over_native_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    native = await _connection_error({"native": "on"})
     monkeypatch.setenv("LOTHC_TRANSPORT", "native")
 
-    with pytest.raises(NotImplementedError, match="http2= is not supported by the native"):
-        HTTPClient(http2=True, native="off")
+    assert await _connection_error({"native": "off"}) == native
 
 
 @_native_only
@@ -167,14 +171,12 @@ def test_sync_the_transport_override_wins_over_native_off(
 
 
 async def test_the_pyreqwest_override_wins_over_native_on(
-    base_url: str, monkeypatch: pytest.MonkeyPatch
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    pyreqwest = await _connection_error({"native": "off"})
     monkeypatch.setenv("LOTHC_TRANSPORT", "pyreqwest")
 
-    async with HTTPClient(base_url=base_url, http2=True, native="on") as client:
-        result = await client.get("items/7", into=dict)
-
-    assert result.data == {"id": 7, "name": "item-7"}
+    assert await _connection_error({"native": "on"}) == pyreqwest
 
 
 def test_sync_the_pyreqwest_override_wins_over_native_on(
@@ -270,15 +272,6 @@ def _unported_settings() -> list[tuple[str, Any]]:
     return [
         ("http2", True),
     ]
-
-
-@_native_only
-@pytest.mark.parametrize(("setting", "value"), _unported_settings())
-def test_native_transport_refuses_an_unported_setting(setting: str, value: object) -> None:
-    settings: dict[str, Any] = {setting: value}
-
-    with pytest.raises(NotImplementedError, match=f"{setting}= is not supported by the native"):
-        HTTPClient(native="on", **settings)
 
 
 @_native_only

@@ -1,12 +1,13 @@
 //! What a finished exchange becomes: exactly what lothc's pyreqwest path returns or raises, built
 //! in one pass from lothc's own classes and helpers (handed over as `glue`).
 use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Instant;
 
 use bytes::Bytes;
 use http::{HeaderMap, Response, Version};
 use http_body_util::BodyExt;
-use hyper::body::Incoming;
+use hyper::body::{Body, Incoming};
 use hyper::client::conn::http1::SendRequest;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::intern;
@@ -17,7 +18,8 @@ use url::Url;
 use crate::body::RequestBody;
 use crate::cookie::Cookies;
 use crate::decompress;
-use crate::error::{error_chain, Failure};
+use crate::error::Failure;
+use crate::h2conn::{self, H2Sender, Stamped};
 use crate::headers::RawHeaders;
 use crate::redirect::{Hop, Redirect};
 
@@ -53,10 +55,30 @@ pub(crate) enum Fetched {
     Hop(Hop),
 }
 
+/// A response's head has arrived: its cookies go into the jar (`cookies`, with
+/// `cookie_store=True`), a redirect's included, then the hop to follow, if `redirect` (the
+/// request's redirect state, when the client follows redirects) says to follow it.
+fn arrived(response: &Response<Incoming>, redirect: Option<&mut Redirect>, cookies: Option<&Cookies>) -> Result<Option<Hop>, Failure> {
+    if let Some(cookies) = cookies {
+        cookies.store(response.headers());
+    }
+    match redirect {
+        Some(redirect) => redirect.next(response.status().as_u16(), response.headers()),
+        None => Ok(None),
+    }
+}
+
+/// Read the whole of a final response's `body` (decoded, if its headers say so).
+async fn read<B: Body<Data = Bytes, Error = hyper::Error> + Unpin>(mut parts: http::response::Parts, body: B) -> Result<Head, Failure> {
+    let body = match decompress::coding(&parts.headers) {
+        None => body.collect().await.map_err(|e| Failure::of_read(&e))?.to_bytes(),
+        Some(coding) => decompress::read(coding, &mut parts.headers, body).await?,
+    };
+    Ok(Head { status: parts.status.as_u16(), version: parts.version, headers: parts.headers, body })
+}
+
 /// Send one request on a ready connection and read the whole response (see `send`), unless
-/// `redirect` (the request's redirect state, when the client follows redirects) says to follow it.
-/// The response's cookies go into the jar first (`cookies`, with `cookie_store=True`), a redirect's
-/// included.
+/// `redirect` says to follow it (`arrived`).
 /// `head`, if given, is told when the final response's head arrived (for `read_timeout`).
 pub(crate) async fn fetch(
     sender: &mut Sender,
@@ -66,23 +88,35 @@ pub(crate) async fn fetch(
     head: Option<&Cell<Option<Instant>>>,
 ) -> Result<Fetched, Failure> {
     let response = send(sender, request).await?;
-    if let Some(cookies) = cookies {
-        cookies.store(response.headers());
-    }
-    if let Some(redirect) = redirect {
-        if let Some(hop) = redirect.next(response.status().as_u16(), response.headers())? {
-            return Ok(Fetched::Hop(hop));
-        }
+    if let Some(hop) = arrived(&response, redirect, cookies)? {
+        return Ok(Fetched::Hop(hop));
     }
     if let Some(head) = head {
         head.set(Some(Instant::now()));
     }
-    let (mut parts, body) = response.into_parts();
-    let body = match decompress::coding(&parts.headers) {
-        None => body.collect().await.map_err(|e| Failure::Transport(error_chain(&e)))?.to_bytes(),
-        Some(coding) => decompress::read(coding, &mut parts.headers, body).await?,
-    };
-    Ok(Fetched::Head(Head { status: parts.status.as_u16(), version: parts.version, headers: parts.headers, body }))
+    let (parts, body) = response.into_parts();
+    read(parts, body).await.map(Fetched::Head)
+}
+
+/// `fetch` over an HTTP/2 connection (`h2conn::send`, with `resend`, the request's copy to send again
+/// if the server refuses it). `head` is also told of each frame of the body read (`Stamped`).
+pub(crate) async fn fetch_h2(
+    sender: H2Sender,
+    request: http::Request<RequestBody>,
+    resend: Option<http::Request<RequestBody>>,
+    redirect: Option<&mut Redirect>,
+    cookies: Option<&Cookies>,
+    head: Option<Rc<Cell<Option<Instant>>>>,
+) -> Result<Fetched, Failure> {
+    let response = h2conn::send(sender, request, resend).await?;
+    if let Some(hop) = arrived(&response, redirect, cookies)? {
+        return Ok(Fetched::Hop(hop));
+    }
+    if let Some(head) = &head {
+        head.set(Some(Instant::now()));
+    }
+    let (parts, body) = response.into_parts();
+    read(parts, Stamped { body, at: head }).await.map(Fetched::Head)
 }
 
 /// One request's Python-facing settings, carried from `request()` to its completion.
@@ -113,9 +147,11 @@ pub(crate) struct Glue {
     transport_error: Py<PyAny>,
     builder_error: Py<PyAny>,
     decode_error: Py<PyAny>,
+    request_error: Py<PyAny>,
     decode_failure: Py<PyAny>,
     http_10: Py<PyString>,
     http_11: Py<PyString>,
+    http_2: Py<PyString>,
 }
 
 impl Glue {
@@ -134,10 +170,24 @@ impl Glue {
             transport_error: get("transport_error")?,
             builder_error: get("builder_error")?,
             decode_error: get("decode_error")?,
+            request_error: get("request_error")?,
             decode_failure: get("decode_failure")?,
             http_10: PyString::intern(py, "HTTP/1.0").unbind(),
             http_11: PyString::intern(py, "HTTP/1.1").unbind(),
+            http_2: PyString::intern(py, "HTTP/2.0").unbind(),
         })
+    }
+
+    /// A response's `http_version`, as pyreqwest writes it; HTTP/1.1, the common one, is one
+    /// comparison.
+    fn version(&self, version: Version) -> &Py<PyString> {
+        if version == Version::HTTP_11 {
+            &self.http_11
+        } else if version == Version::HTTP_2 {
+            &self.http_2
+        } else {
+            &self.http_10
+        }
     }
 
     fn error(py: Python<'_>, class: &Py<PyAny>, message: String) -> PyErr {
@@ -191,9 +241,14 @@ impl Glue {
             Failure::Decode(message) => Self::error(py, &self.decode_error, message),
             Failure::Redirect(message) => self.transport_error(py, message),
             Failure::Builder(message) => self.builder_error(py, message),
-            Failure::Unsent(_) => self.connection_error(py, "connection closed before the request could be sent".to_owned()),
+            Failure::Unsent(_) | Failure::Refused { .. } => {
+                self.connection_error(py, "connection closed before the request could be sent".to_owned())
+            }
             Failure::Closed => Self::closed_error(),
             Failure::Raised(error) => error,
+            Failure::TimedOut(message) => Self::error(py, &self.timeout_error, message),
+            // Marked, since the retry loop doesn't retry it.
+            Failure::Request(message) => Self::error(py, &self.request_error, message),
         }
     }
 
@@ -217,7 +272,7 @@ impl Glue {
 
     /// A streamed response's head as `(status, RawHeaders, http_version)`.
     pub(crate) fn stream_head<'py>(&self, py: Python<'py>, status: u16, version: Version, headers: HeaderMap) -> PyResult<Bound<'py, PyTuple>> {
-        let version = if version == Version::HTTP_10 { &self.http_10 } else { &self.http_11 };
+        let version = self.version(version);
         let headers = Bound::new(py, RawHeaders::new(headers))?;
         PyTuple::new(py, [status.into_pyobject(py)?.into_any(), headers.into_any(), version.bind(py).clone().into_any()])
     }
@@ -237,7 +292,7 @@ impl Glue {
         let elapsed = exchange.started.elapsed().as_secs_f64();
         let request_info = self.request_info(py, exchange)?;
         let body = PyBytes::new(py, &head.body);
-        let version = if head.version == Version::HTTP_10 { &self.http_10 } else { &self.http_11 };
+        let version = self.version(head.version);
         if head.status >= 400 {
             if let Some(raises) = &exchange.raises {
                 if exchange.defer_error {

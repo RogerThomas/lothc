@@ -1,7 +1,7 @@
 //! A request's body as hyper sends it: the bytes of any body (hyper's `Full`, as before), or a
-//! multipart body with a file or a streamed part in it, whose files are read, and streamed parts
-//! pulled (`chunks.rs`), as the body is written rather than held in memory, as reqwest streams a
-//! `Part::file` or a `Part::stream` (`multipart.rs`).
+//! multipart body with parts, whose files are read, and streamed parts pulled (`chunks.rs`), as the
+//! body is written rather than held in memory, as reqwest streams a `Part::file` or a
+//! `Part::stream` (`multipart.rs`). Only a `Full` body can be copied to send again.
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read};
@@ -33,7 +33,7 @@ pub(crate) enum Segment {
     Stream(Chunks),
 }
 
-/// A body of segments, never empty when made (a body without a file or streamed part is
+/// A body of segments, never empty when made (a body that isn't a multipart one with parts is
 /// `Full`).
 pub(crate) struct Segments {
     queue: VecDeque<Segment>,

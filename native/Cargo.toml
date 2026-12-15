@@ -14,7 +14,10 @@ pyo3 = { version = "=0.29.3", features = ["extension-module"] }
 
 # The transport, POSIX only: on Windows the module is `src/unsupported.rs`, which needs only pyo3.
 [target.'cfg(unix)'.dependencies]
-hyper = { version = "=1.12.0", features = ["client", "http1"] }
+hyper = { version = "=1.12.0", features = ["client", "http1", "http2"] }
+# HTTP/2 as hyper runs it, for `http2=True`; named here only to read an `h2::Error` (its reason,
+# who sent it) the way reqwest and pyreqwest classify one.
+h2 = "=0.4.20"
 http = "=1.5.0"
 http-body-util = "=0.1.5"
 bytes = "=1.12.1"

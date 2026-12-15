@@ -182,8 +182,9 @@ pyreqwest's identical one, so no pyreqwest name appears anywhere in lothc's publ
 
 type NativeMode = Literal["auto", "off", "on"]
 """Which transport a client uses: `"auto"`, lothc's native transport where it runs (Linux, macOS)
-and supports the settings (not `http2=True`), pyreqwest otherwise; `"off"`, always pyreqwest;
-`"on"`, always native, refusing Windows and `http2=True` with `NotImplementedError`."""
+and supports the settings (not `http2=True` on `SyncHTTPClient`), pyreqwest otherwise; `"off"`,
+always pyreqwest; `"on"`, always native, refusing Windows (and `SyncHTTPClient`'s `http2=True`)
+with `NotImplementedError`."""
 
 
 def _is_joinable_base_url(base_url: str) -> bool:
@@ -268,11 +269,12 @@ def _default_user_agent() -> str:
         return "python-lothc"
 
 
-def _uses_native_transport(settings: _TransportSettings) -> bool:
+def _uses_native_transport(settings: _TransportSettings, *, native_http2: bool) -> bool:
     """Whether a client being constructed gets the native transport, per its `native=` mode (see
     `NativeMode`), unless the private, test-only override `LOTHC_TRANSPORT` is `native` (as if
     `"on"`) or `pyreqwest` (as if `"off"`), which wins over the argument. Read once per client
-    (never per request); any other override value is ignored.
+    (never per request); any other override value is ignored. `native_http2`: whether the
+    client's native transport speaks HTTP/2 (the async one does, the sync one not yet).
 
     The override exists so `task test-native`/`task test-pyreqwest` run every test on one
     transport with none changed, which is why it wins. Not documented for users. A test that
@@ -294,5 +296,6 @@ def _uses_native_transport(settings: _TransportSettings) -> bool:
         if mode == "auto":
             return False
         raise NotImplementedError('the native transport (native="on") is not supported on Windows')
-    # `"auto"` never raises for a supported configuration, so it leaves HTTP/2 to pyreqwest.
-    return mode == "on" or not settings.http2
+    # `"auto"` never raises for a supported configuration, so it leaves HTTP/2 to pyreqwest where
+    # native doesn't speak it.
+    return mode == "on" or native_http2 or not settings.http2
