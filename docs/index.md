@@ -23,8 +23,7 @@ Any subset of the extras works — the base package alone gets you `bytes`/`dict
 
 Wheels cover Linux (glibc and musl) and macOS on x86_64 and Arm, and Windows on x86_64, for
 CPython 3.13 to 3.15 and free-threaded 3.14t and 3.15t; anywhere else, installing builds from
-source, which needs a Rust toolchain. Windows uses the pyreqwest transport, not the
-[native one](networking.md#native-transport).
+source, which needs a Rust toolchain.
 
 ## Quickstart
 
@@ -103,15 +102,14 @@ drop the `await`s, and everything still applies.
 [pyreqwest](https://github.com/MarkusSintonen/pyreqwest) is a genuinely great Rust-backed HTTP
 client, and the inspiration for lothc. Its API is a builder (`client.get(url).build()` before you
 can `.send()`), so lothc gives it the `requests`/`httpx` call shape, and adds its own native
-transport, faster still. pyreqwest stays lothc's transport on Windows, for HTTP/2 and with
-`native="off"`.
+transport, faster still. pyreqwest stays lothc's transport for HTTP/2 and with `native="off"`.
 
 Where other clients' `.json()` returns an unvalidated `dict`, lothc decodes straight into a
 validated pydantic or msgspec type.
 
 ## Performance
 
-On Linux and macOS, lothc's [native transport](networking.md#native-transport) (the default there)
+On Linux and macOS, lothc's [native transport](networking.md#native-transport) (the default)
 runs async `get(into=Struct)` at about **2.2x bare pyreqwest**, validation included.
 
 ![HTTP client throughput race — lothc's native transport finishes first, at more than twice pyreqwest's throughput, and other libraries take much longer](assets/perf-race.svg){: .perf-race-img }

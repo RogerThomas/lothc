@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 `lothc` ("Lord Of The Http Clients") is a typed HTTP client: `HTTPClient` (async) and
-`SyncHTTPClient` (sync), on lothc's own native transport (the default on Linux/macOS) or
+`SyncHTTPClient` (sync), on lothc's own native transport (the default) or
 [pyreqwest](https://github.com/MarkusSintonen/pyreqwest), with pydantic and msgspec as optional
 extras (`lothc/_compat.py`) for decoding and encoding. lothc must work with neither, either or both
 installed.
@@ -56,7 +56,7 @@ a docstring or a test already says.
   pydantic/msgspec uninstalled. The `perf` group's clients stay out of `dev`: one has no
   free-threaded wheel. Each of those runs the suite once per transport, forced with
   `LOTHC_TRANSPORT` (`"auto"` would pick native for most clients), and `test-platforms` adds
-  Linux Arm, macOS Arm and Intel, and Windows (pyreqwest only) on 3.14. macOS runners turn timer
+  Linux Arm, macOS Arm and Intel, and Windows on 3.14. macOS runners turn timer
   coalescing off, or a 0.02s sleep takes ~0.08s.
 - **README.md uses absolute URLs only**, since it's the PyPI description.
 - **Check the sdist's file list after a packaging change**: a default once shipped the whole repo.
@@ -137,15 +137,22 @@ or editing Python here.
   drives the same futures on the calling thread in `poll(2)` with the GIL released; a sync
   wrapper over a background loop measured 2x the CPU.
 - **Selected with `native="auto"|"off"|"on"`**, read once at construction. `"auto"` (default)
-  is native on POSIX and pyreqwest on Windows or for a sync `http2=True`, so it never raises for a
-  supported configuration. `LOTHC_TRANSPORT=native|pyreqwest` is a test-only override that wins
+  is native, and pyreqwest for a sync `http2=True`, so it never raises for a supported
+  configuration. `LOTHC_TRANSPORT=native|pyreqwest` is a test-only override that wins
   over the argument, so one run covers a transport with no test changed; user docs don't
   mention it.
-- **POSIX only, and pyreqwest stays as Windows' transport** (decided 2026-11-10): native needs
-  `poll(2)` and `loop.add_reader`, which Windows' default loop lacks, and an I/O thread there would
-  bring back the cross-thread hop native exists to avoid. So `native="on"` raises on Windows,
-  where the crate is `cfg(unix)`-gated down to a stub module of the same names, so lothc's
-  imports don't change.
+- **Windows runs the same crate over Winsock, on asyncio's own loops** (decided 2026-12-15), with
+  no I/O thread, which would bring back the cross-thread hop native exists to avoid.
+  `lothc/_native_windows.py` gives the pool the loop. The default `ProactorEventLoop` has no
+  `add_reader`, so a socket is readable when a zero-byte `sock_recv` on it completes (libuv's
+  way). No Windows loop reports a socket writable again, so the bytes a full send buffer turned
+  away (64 KiB at most) go to `sock_sendall`. Sync waits in `WSAPoll`, woken by a loopback socket
+  pair where POSIX has a pipe. A loop that is neither the proactor nor has `add_reader` raises
+  `NotImplementedError` when the client opens. On CI's Windows runner a sequential GET took about
+  0.6x pyreqwest's wall time, and less of its CPU, async and sync (2026-12-15).
+- **Windows code is in `native/src/*/windows.rs`, and an addition to a POSIX item shares one of
+  its lines** (`#[cfg(windows)]` mid-line): a panic location holds the file and line, so a POSIX
+  line that moves changes the POSIX binary. `cmp` a macOS release build before and after.
 - **It must match pyreqwest exactly**: the same wire bytes, results and exception classes. The
   only accepted difference is that a transport error's `str()` is a flat cause chain. Crate pins
   follow pyreqwest 0.15.0's lockfile, and each feature uses reqwest's own crates where they exist
@@ -164,13 +171,14 @@ or editing Python here.
   - A request cancelled while waiting for a `max_connections` slot leaves the queue and is never
     sent, deliberately (decided 2026-11-11): pyreqwest still sends it, so a caller who saw the
     cancel and retried a POST would submit it twice.
-  - Addresses are tried in order (no happy eyeballs), and an async client is bound to the loop
-    that opened it.
+  - An async client is bound to the loop that opened it.
   - A streamed `form=` part's plain iterator is pulled on the loop thread (pyreqwest: a tokio
     thread), and a cancel mid-upload sends `CancelledError` into an async generator (pyreqwest
     leaves it pending).
   - An HTTP/2 error is classified from its own cause chain, where pyreqwest's message also holds
     the URL, so a URL containing e.g. "timeout" doesn't turn it into a timeout.
+  - On Windows' proactor loop, each open connection holds a pending task (`lothc-read`), which
+    `asyncio.all_tasks()` lists.
 - **Redirects run in Rust; retries and re-auth in Python.** A hop's headers must be reqwest's,
   in reqwest's order, which only the same Rust calls produce. Retries wrap the whole redirect
   chain, on both transports.
@@ -317,6 +325,9 @@ Each of these was a real bug or a lost hour once.
   body (40 held 10MB responses: ~470MB).
 - **`.to_bytes()`, never `bytes(x.bytes())`**, and don't convert at all when the decoder takes a
   buffer (msgspec does; pydantic needs `bytes`).
+- **On Windows a local `shutdown` wakes nobody**, neither a pending zero-byte read nor another
+  thread's `WSAPoll`: a timeout, cancel or `close()` wakes the waiter itself (`cut_off`,
+  `CloseWake`).
 - **Keep `_send_method` one async layer deep**: each extra layer is a frame on every resume.
 - **A failed `isinstance` against a runtime-checkable `Protocol` costs over 1us and isn't
   cached**: keep them out of hot `match` patterns (two in `form=` cost plain forms ~35%).

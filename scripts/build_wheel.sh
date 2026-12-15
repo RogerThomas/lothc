@@ -7,8 +7,7 @@
 #   scripts/build_wheel.sh <python> <out-dir> [maturin build args, e.g. --compatibility ...]
 #
 # <python> is anything `uv python find` takes (`3.14t`, a path). Needs uv, and for PGO rustup's
-# llvm-tools. PGO=0 builds a plain release wheel instead: Windows' stub module has nothing to
-# train, and it's the baseline PGO is measured against.
+# llvm-tools. PGO=0 builds a plain release wheel instead: the baseline PGO is measured against.
 set -euo pipefail
 
 # `--system`: never a virtual environment's, which the repo's own `.venv` would be.
@@ -23,6 +22,10 @@ if [[ "${PGO:-1}" == "0" ]]; then
 fi
 
 work="$(mktemp -d)"
+# Git Bash's `/tmp/...` means nothing to rustc, which reads these paths from RUSTFLAGS.
+if command -v cygpath > /dev/null; then
+  work="$(cygpath --mixed "$work")"
+fi
 trap 'rm -rf "$work"' EXIT
 # A target directory of its own, so neither build reuses the other's (or a dev build's) objects.
 export CARGO_TARGET_DIR="$work/target"
@@ -39,7 +42,12 @@ uv pip install --quiet --python "$work/venv" "$work"/instrumented/*.whl msgspec 
 # Any GIL-enabled interpreter: trustme's cryptography has no free-threaded 3.15 wheel.
 uv run --quiet --isolated --no-project --python 3.13 --with trustme --with yeetr \
   yeet ./scripts/pgo_certs.py "$work/certs"
-"$work/venv/bin/yeet" ./scripts/pgo_train.py --certs "$work/certs"
+# A Windows virtual environment keeps its scripts in `Scripts`.
+venv_bin="$work/venv/bin"
+if [[ ! -d "$venv_bin" ]]; then
+  venv_bin="$work/venv/Scripts"
+fi
+"$venv_bin/yeet" ./scripts/pgo_train.py --certs "$work/certs"
 "$llvm_profdata" merge -o "$work/lothc.profdata" "$work/profiles"
 echo "::endgroup::"
 "$llvm_profdata" show "$work/lothc.profdata"

@@ -28,7 +28,12 @@ from urllib.parse import urlsplit
 
 import pytest
 import trustme
-from _helpers import clear_proxy_variables, post_failing_form, sync_post_failing_form
+from _helpers import (
+    clear_proxy_variables,
+    opens_but_fails_to_read,
+    post_failing_form,
+    sync_post_failing_form,
+)
 from _proxy_server import (
     HTTPProxy,
     ProxyTLSHandshake,
@@ -44,11 +49,6 @@ from msgspec import Struct
 from pydantic import BaseModel, Field
 
 from lothc import HTTPClient, HTTPTransportError, RequestHook, RequestInfo, SyncHTTPClient
-
-# Every test here sends through the native transport, which is POSIX only.
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason="the native transport is POSIX only"
-)
 
 
 class _QueryStruct(Struct):
@@ -1421,6 +1421,12 @@ class _FormCase:
     client: dict[str, Any] = field(default_factory=dict[str, Any])
 
 
+def _escaped_filename() -> str:
+    """A file name that `filename=` must escape. Windows allows neither `"` nor a backslash in
+    one, which leaves it the non-ASCII letter."""
+    return "quote ü.txt" if sys.platform == "win32" else 'q"uo\\te ü.txt'
+
+
 @pytest.fixture(name="form_files")
 def _form_files(tmp_path: Path) -> Path:
     files = {
@@ -1429,7 +1435,7 @@ def _form_files(tmp_path: Path) -> Path:
         "a.PNG": b"png",
         "a.weirdext": b"weird",
         "empty.json": b"",
-        'q"uo\\te ü.txt': b"quoted",
+        _escaped_filename(): b"quoted",
         # Over one read of a file in a chunked body (4 KiB, as reqwest's), which is a chunk.
         "chunky.bin": bytes(range(256)) * 40,
     }
@@ -1576,7 +1582,7 @@ def _form_cases() -> list[_FormCase]:
             {
                 "f": ('q"uote\\back\r\nnl ü.txt', b"x"),
                 "empty": ("", b"y"),
-                "path": _FormFile('q"uo\\te ü.txt'),
+                "path": _FormFile(_escaped_filename()),
             },
         ),
         _FormCase(
@@ -1866,11 +1872,6 @@ def test_sync_native_transport_retries_a_form_as_pyreqwest_does(
 
 # A file that opens but can't be read (a directory) fails the request partway through its body:
 # what had gone out before it, with the head, is what the server received from either transport.
-def _unreadable_file_form(files: Path) -> dict[str, Any]:
-    (files / "directory").mkdir()
-    return {"a": "b", "f": files / "directory", "z": "y"}
-
-
 def _masked_partial(seen: dict[str, Any], key: str) -> str:
     return _boundaries_masked(json.dumps(seen).replace(key, "key"))
 
@@ -1893,11 +1894,12 @@ async def test_native_transport_sends_what_pyreqwest_sends_of_a_form_it_cant_fin
     base_url: str, server_key: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pyreqwest_client, native_client = _pair(partial(HTTPClient, base_url=base_url), monkeypatch)
-    form = _unreadable_file_form(tmp_path)
+    form = {"a": "b", "f": tmp_path / "unreadable", "z": "y"}
     keys = f"{server_key}-pyreqwest", f"{server_key}-native"
 
-    expected = await _async_post_partial(pyreqwest_client, base_url, keys[0], form)
-    actual = await _async_post_partial(native_client, base_url, keys[1], form)
+    with opens_but_fails_to_read(tmp_path / "unreadable"):
+        expected = await _async_post_partial(pyreqwest_client, base_url, keys[0], form)
+        actual = await _async_post_partial(native_client, base_url, keys[1], form)
 
     assert actual == expected
 
@@ -1906,11 +1908,12 @@ def test_sync_native_transport_sends_what_pyreqwest_sends_of_a_form_it_cant_fini
     base_url: str, server_key: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pyreqwest_client, native_client = _pair(partial(SyncHTTPClient, base_url=base_url), monkeypatch)
-    form = _unreadable_file_form(tmp_path)
+    form = {"a": "b", "f": tmp_path / "unreadable", "z": "y"}
     keys = f"{server_key}-pyreqwest", f"{server_key}-native"
 
-    expected = _sync_post_partial(pyreqwest_client, base_url, keys[0], form)
-    actual = _sync_post_partial(native_client, base_url, keys[1], form)
+    with opens_but_fails_to_read(tmp_path / "unreadable"):
+        expected = _sync_post_partial(pyreqwest_client, base_url, keys[0], form)
+        actual = _sync_post_partial(native_client, base_url, keys[1], form)
 
     assert actual == expected
 

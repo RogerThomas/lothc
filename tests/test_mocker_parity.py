@@ -6,7 +6,6 @@ mock was handed (method, path, query, every header in order, body) is compared, 
 """
 
 import re
-import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,11 +17,6 @@ from pydantic import BaseModel, Field
 
 from lothc import HTTPClient, NativeMode, RequestInfo, SyncHTTPClient
 from lothc.testing import LOTHCMocker, MockRequest
-
-# Every test here sends through the native transport, which is POSIX only.
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32", reason="the native transport is POSIX only"
-)
 
 
 class _ItemStruct(Struct):

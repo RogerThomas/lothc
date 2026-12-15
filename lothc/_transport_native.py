@@ -43,7 +43,7 @@ from ._native import ConnectOptions as _NativeConnectOptions
 from ._native import Pool as _NativePool
 from ._native import RawHeaders, Stream, SyncStream
 from ._native import SyncPool as _NativeSyncPool
-from ._native_loop import _LoopConnections
+from ._native_loop import _LoopConnections, _native_pool_loop
 from ._raises import (
     _call_raises,
     _ErrorResponse,
@@ -1398,7 +1398,7 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
         if self._native_pool is not None:
             raise RuntimeError("This HTTPClient is already open; enter it once at a time.")
         settings = self._settings
-        event_loop = asyncio.get_running_loop()
+        event_loop = _native_pool_loop(asyncio.get_running_loop())
         total_timeout = _native_total_timeout(settings)
         connect = _native_connect_options(settings)
         connections = _LoopConnections(event_loop, connect)

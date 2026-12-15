@@ -125,13 +125,16 @@ async with HTTPClient(base_url="https://api.example.com/", native="off") as clie
     ...
 ```
 
-On Linux and macOS, a client uses lothc's own native transport by default, about 2x faster on
-`get(into=Struct)`; see [Benchmarks](benchmarks.md). `native=` picks the transport:
+A client uses lothc's own native transport by default, about 2x faster on `get(into=Struct)` on
+Linux and macOS; see [Benchmarks](benchmarks.md). `native=` picks the transport:
 
-- `"auto"` (the default): native, except on Windows, where it isn't available, and with
-  `http2=True`, which it doesn't support yet; both use pyreqwest instead.
+- `"auto"` (the default): native, except with `http2=True`, which it doesn't support yet and
+  which uses pyreqwest instead.
 - `"off"`: always pyreqwest.
-- `"on"`: always native; on Windows or with `http2=True`, constructing the client raises
-  `NotImplementedError`.
+- `"on"`: always native; with `http2=True`, constructing the client raises `NotImplementedError`.
+
+On Windows, the native transport needs asyncio's `ProactorEventLoop` (the default) or an event
+loop with `add_reader`. On any other loop, entering an `HTTPClient` raises `NotImplementedError`:
+pass `native="off"` there.
 
 `lothc.testing`'s mocker intercepts requests on either transport, the same way.
