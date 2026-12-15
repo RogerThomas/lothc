@@ -750,7 +750,7 @@ impl SyncPool {
         if let Some(config) = config.as_ref() {
             return Ok(config.clone());
         }
-        let built = self.tls.client_config().map_err(Failure::Transport)?;
+        let built = self.tls.client_config(false).map_err(Failure::Transport)?;
         *config = Some(built.clone());
         Ok(built)
     }

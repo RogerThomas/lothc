@@ -1,7 +1,8 @@
 //! TLS as reqwest 0.13's `rustls` setup has it (aws-lc-rs, the OS trust store through
 //! rustls-platform-verifier, `root_certificates` as extra roots, `identity_pem` as the client
-//! cert, `min_tls_version`/`max_tls_version` filtering the protocol versions, ALPN `http/1.1`
-//! since lothc is HTTP/1.1-only), over the same non-blocking sockets as plain HTTP. rustls is
+//! cert, `min_tls_version`/`max_tls_version` filtering the protocol versions, ALPN `http/1.1`,
+//! or `h2, http/1.1` for an `http2=True` client), over the same non-blocking sockets as plain
+//! HTTP. rustls is
 //! sans-I/O: records read from the transport go into `read_tls` + `process_new_packets`,
 //! plaintext comes out of `reader()`, and whatever rustls wants sent (handshake, alerts, encrypted
 //! writes) goes out through `write_tls`.
@@ -160,6 +161,11 @@ impl<T: Transport> TlsSocket<T> {
     /// `poll_handshake` as a future.
     pub(crate) async fn handshake(&mut self) -> io::Result<()> {
         poll_fn(|cx| self.poll_handshake(cx)).await
+    }
+
+    /// Whether the handshake chose HTTP/2 (ALPN `h2`).
+    pub(crate) fn negotiated_h2(&self) -> bool {
+        self.tls.alpn_protocol() == Some(b"h2")
     }
 }
 
@@ -410,7 +416,9 @@ impl TlsSettings {
         Ok(Self { roots, danger_accept_invalid_certs, versions, identity })
     }
 
-    pub(crate) fn client_config(&self) -> Result<Arc<ClientConfig>, String> {
+    /// The rustls config, offering `h2` before `http/1.1` (reqwest's order) for an `http2=True`
+    /// client.
+    pub(crate) fn client_config(&self, http2: bool) -> Result<Arc<ClientConfig>, String> {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let builder = ClientConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&self.versions)
@@ -427,7 +435,7 @@ impl TlsSettings {
             None => builder.with_no_client_auth(),
             Some(identity) => builder.with_client_cert_resolver(Arc::new(SingleCertAndKey::from(identity.clone()))),
         };
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        config.alpn_protocols = if http2 { vec![b"h2".to_vec(), b"http/1.1".to_vec()] } else { vec![b"http/1.1".to_vec()] };
         Ok(Arc::new(config))
     }
 }

@@ -37,14 +37,14 @@ tasks:
   # ------------------------------------------------------------------------------------------------
   test:
     # Each client on the transport its `native=` picks: native on Linux/macOS, unless it asks for
-    # pyreqwest or `http2=True`. `test-native`/`test-pyreqwest` force one transport instead.
+    # pyreqwest or is a `SyncHTTPClient` with `http2=True`. `test-native`/`test-pyreqwest` force one transport instead.
     desc: Run the test suite
     cmd: '{{.PYTEST_RUN}} tests {{.CLI_ARGS}}'
 
   test-native:
     # The native transport (lothc._native) for every client, overriding `native=` with this env
-    # var. Only the tests that need `http2=True` fail, with NotImplementedError: native hasn't
-    # ported HTTP/2 (see CLAUDE.md). CI runs this minus those tests.
+    # var. Only the sync tests that need `http2=True` fail, with NotImplementedError: sync native
+    # doesn't speak HTTP/2 yet (see CLAUDE.md). CI runs this minus those tests.
     desc: Run the test suite with every client on the native transport (LOTHC_TRANSPORT=native)
     env:
       LOTHC_TRANSPORT: native

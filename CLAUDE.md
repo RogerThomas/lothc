@@ -116,7 +116,7 @@ or editing Python here.
 - **`tests/test_transport_wire_parity.py` sends every case through both transports** and compares
   what the server (or proxy) received, byte for byte. It unsets `LOTHC_TRANSPORT` first, since
   that override would put both clients on one transport.
-- **Under `task test-native`, only the `http2=` refusals may fail**: anything else is a native
+- **Under `task test-native`, only the sync `http2=` refusals may fail**: anything else is a native
   bug. CI deselects them by name (`NATIVE_DESELECT` in `ci.yml`), so add any new one there.
 - **Speed (~45s):** test servers poll at 0.01s; scale a timing pair down together, never a lone
   margin; `backoff_base=0.001` where only *that* a retry happened matters; a test below a
@@ -137,7 +137,7 @@ or editing Python here.
   drives the same futures on the calling thread in `poll(2)` with the GIL released; a sync
   wrapper over a background loop measured 2x the CPU.
 - **Selected with `native="auto"|"off"|"on"`**, read once at construction. `"auto"` (default)
-  is native on POSIX and pyreqwest on Windows or with `http2=True`, so it never raises for a
+  is native on POSIX and pyreqwest on Windows or for a sync `http2=True`, so it never raises for a
   supported configuration. `LOTHC_TRANSPORT=native|pyreqwest` is a test-only override that wins
   over the argument, so one run covers a transport with no test changed; user docs don't
   mention it.
@@ -151,7 +151,7 @@ or editing Python here.
   follow pyreqwest 0.15.0's lockfile, and each feature uses reqwest's own crates where they exist
   (hyper-util's proxy matcher, compression-codecs), never a hand port.
 - **Anything unported raises `NotImplementedError`** under `"on"`, never a silent difference:
-  HTTP/2.
+  the sync client's HTTP/2.
 - **Known differences that don't raise:**
   - `form=` files are read on the loop thread in reads of up to 64 KiB (pyreqwest reads them off
     it), so a slow filesystem stalls the loop.
@@ -169,6 +169,8 @@ or editing Python here.
   - A streamed `form=` part's plain iterator is pulled on the loop thread (pyreqwest: a tokio
     thread), and a cancel mid-upload sends `CancelledError` into an async generator (pyreqwest
     leaves it pending).
+  - An HTTP/2 error is classified from its own cause chain, where pyreqwest's message also holds
+    the URL, so a URL containing e.g. "timeout" doesn't turn it into a timeout.
 - **Redirects run in Rust; retries and re-auth in Python.** A hop's headers must be reqwest's,
   in reqwest's order, which only the same Rust calls produce. Retries wrap the whole redirect
   chain, on both transports.
@@ -177,8 +179,13 @@ or editing Python here.
   reads, so a slow consumer never buffers a whole body.
 - **Measured choices:** one shared deadline timer and heap (a per-request `call_later` cost
   ~1.3us); lazy headers; PGO is worth ~3% CPU per request.
-- **HTTP/2 is deferred** until someone asks (decided 2026-11-10): it's the largest port and rarely
-  used, so `http2=True` stays on pyreqwest.
+- **HTTP/2 is native on the async client only** (hyper's `http2` on the same executor). The sync
+  client's needs one thread to drive a connection others share (a later change), so it stays on
+  pyreqwest. One shared connection per origin, as hyper-util pools it; a timeout, cancel or early
+  stream close aborts that stream's task (RST_STREAM), never the socket. reqwest's protocol-NACK
+  resend (GOAWAY NO_ERROR, REFUSED_STREAM; at most 2, cloneable bodies only, no budget in its
+  default policy) runs in Rust below `_retried`. An h2 error is classified by pyreqwest's
+  message patterns over its cause chain (`error.rs`).
 - **The mocker runs through native's own request code** (decided 2026-11-10), answering from
   Python handlers instead of the network, so mocked tests still see the exact request sent.
   The engine is lothc's own (`lothc/_mocking.py`, decided 2026-11-11), not a port of pyreqwest's

@@ -20,7 +20,7 @@ use http::HeaderMap;
 use hyper::body::{Body, Incoming};
 
 use crate::decompress::{self, Decoder};
-use crate::error::{error_chain, Failure};
+use crate::error::Failure;
 
 /// How many chunks the async pump reads ahead of its consumer, as pyreqwest's body reader's
 /// channel holds two.
@@ -28,18 +28,18 @@ const READ_AHEAD: usize = 2;
 
 /// A streamed response body, decoded as it arrives when its `Content-Encoding` is one reqwest
 /// decodes.
-pub(crate) struct BodyStream {
-    body: Incoming,
+pub(crate) struct BodyStream<B = Incoming> {
+    body: B,
     decoder: Option<Decoder>,
     /// The frame the decoder is part way through.
     frame: Option<Bytes>,
     ended: bool,
 }
 
-impl BodyStream {
+impl<B: Body<Data = Bytes, Error = hyper::Error> + Unpin> BodyStream<B> {
     /// `body`, decoded if `headers` says so, which then loses `Content-Encoding` and
     /// `Content-Length` as tower-http takes them out once it decides to decode.
-    pub(crate) fn new(headers: &mut HeaderMap, body: Incoming) -> Self {
+    pub(crate) fn new(headers: &mut HeaderMap, body: B) -> Self {
         let decoder = decompress::coding(headers).map(|coding| {
             headers.remove(CONTENT_ENCODING);
             headers.remove(CONTENT_LENGTH);
@@ -64,7 +64,7 @@ impl BodyStream {
             }
             let frame = match ready!(Pin::new(&mut self.body).poll_frame(cx)) {
                 None => return Poll::Ready(self.finish()),
-                Some(Err(error)) => return Poll::Ready(Err(Failure::Transport(error_chain(&error)))),
+                Some(Err(error)) => return Poll::Ready(Err(Failure::of_read(&error))),
                 Some(Ok(frame)) => frame,
             };
             // A trailers frame carries no data.
@@ -147,7 +147,7 @@ impl Channel {
     }
 
     /// Read `body` into the channel until it ends, calling `arrived` after each chunk.
-    pub(crate) async fn pump(&self, body: &mut BodyStream, arrived: impl Fn()) -> Result<(), Failure> {
+    pub(crate) async fn pump<B: Body<Data = Bytes, Error = hyper::Error> + Unpin>(&self, body: &mut BodyStream<B>, arrived: impl Fn()) -> Result<(), Failure> {
         loop {
             if !poll_fn(|cx| self.poll_room(cx)).await {
                 return Err(Failure::Transport("the stream was closed".to_owned()));

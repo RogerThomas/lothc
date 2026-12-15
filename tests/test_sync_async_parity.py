@@ -92,6 +92,10 @@ def _differing_implementations() -> dict[str, str]:
         "_NativeTransport.send": awaits_the_native_future,
         "_NativeTransport.open": native_pool_lifecycle,
         "_NativeTransport.close": native_pool_lifecycle,
+        "_NativeTransport.__post_init__": (
+            "the sync native transport refuses `http2=True` (`_reject_unported_settings`) until "
+            "it speaks HTTP/2; the async one does"
+        ),
         "_NativeStreamSource._open_current": awaits_the_native_stream,
         "_NativeStreamSource._read_chunk": awaits_the_native_stream,
         "_NativeStreamSource._open": stops_retrying_once_abandoned,

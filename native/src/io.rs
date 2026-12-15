@@ -348,6 +348,27 @@ impl<R: Readiness> Carrier<R> {
     }
 }
 
+impl<R: Readiness> Stream<R> {
+    /// Run its TLS handshake (the origin's, inside any proxy's) to the end; nothing to do for a
+    /// plain stream.
+    pub(crate) async fn handshake(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(_) => Ok(()),
+            Self::Tls(socket) => socket.handshake().await,
+            Self::TlsInTls(socket) => socket.handshake().await,
+        }
+    }
+
+    /// Whether its TLS handshake chose HTTP/2 (ALPN `h2`).
+    pub(crate) fn negotiated_h2(&self) -> bool {
+        match self {
+            Self::Plain(_) => false,
+            Self::Tls(socket) => socket.negotiated_h2(),
+            Self::TlsInTls(socket) => socket.negotiated_h2(),
+        }
+    }
+}
+
 impl<R: Readiness> hyper::rt::Read for Stream<R> {
     fn poll_read(
         self: Pin<&mut Self>,
