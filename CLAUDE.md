@@ -148,7 +148,8 @@ or editing Python here.
   way). No Windows loop reports a socket writable again, so the bytes a full send buffer turned
   away (64 KiB at most) go to `sock_sendall`. Sync waits in `WSAPoll`, woken by a loopback socket
   pair where POSIX has a pipe. A loop that is neither the proactor nor has `add_reader` raises
-  `NotImplementedError` when the client opens.
+  `NotImplementedError` when the client opens. On CI's Windows runner a sequential GET took about
+  0.6x pyreqwest's wall time, and less of its CPU, async and sync (2026-12-15).
 - **Windows code is in `native/src/*/windows.rs`, and an addition to a POSIX item shares one of
   its lines** (`#[cfg(windows)]` mid-line): a panic location holds the file and line, so a POSIX
   line that moves changes the POSIX binary. `cmp` a macOS release build before and after.
@@ -179,6 +180,10 @@ or editing Python here.
     the URL, so a URL containing e.g. "timeout" doesn't turn it into a timeout.
   - On Windows' proactor loop, each open connection holds a pending task (`lothc-read`), which
     `asyncio.all_tasks()` lists.
+  - Windows takes 2s to refuse a loopback connect, so with addresses tried in order, `localhost`
+    (`::1` first) on a server listening on IPv4 only costs each new connection 2s, where
+    pyreqwest's happy eyeballs moves on after 0.3s. CI's Windows native run takes twice as long
+    for it.
 - **Redirects run in Rust; retries and re-auth in Python.** A hop's headers must be reqwest's,
   in reqwest's order, which only the same Rust calls produce. Retries wrap the whole redirect
   chain, on both transports.

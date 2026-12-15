@@ -137,4 +137,9 @@ On Windows, the native transport needs asyncio's `ProactorEventLoop` (the defaul
 loop with `add_reader`. On any other loop, entering an `HTTPClient` raises `NotImplementedError`:
 pass `native="off"` there.
 
+Windows takes about 2 seconds to refuse a connection to a loopback address, and the native
+transport tries a host's addresses in order. So a request to `localhost`, which resolves to `::1`
+first, waits those 2 seconds for each new connection when the server listens on IPv4 only. Use
+`127.0.0.1` in the URL there.
+
 `lothc.testing`'s mocker intercepts requests on either transport, the same way.
