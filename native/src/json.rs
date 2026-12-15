@@ -103,6 +103,16 @@ impl Serialize for Plain<'_, '_> {
 }
 
 /// `body` as JSON, or `None` if it holds anything this doesn't write (see the module's doc).
-pub(crate) fn plain(body: &Bound<'_, PyAny>) -> Option<Vec<u8>> {
+fn plain(body: &Bound<'_, PyAny>) -> Option<Vec<u8>> {
     serde_json::to_vec(&Plain { value: body, depth: 0 }).ok()
+}
+
+/// A `json=` dict or list as its body: written directly when it's plain, else through the
+/// `serde_json::Value` tree.
+pub(crate) fn body(body: &Bound<'_, PyAny>) -> PyResult<Vec<u8>> {
+    if let Some(bytes) = plain(body) {
+        return Ok(bytes);
+    }
+    let value: serde_json::Value = pythonize::depythonize(body)?;
+    serde_json::to_vec(&value).map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
 }

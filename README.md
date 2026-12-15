@@ -23,6 +23,8 @@ uv add 'lothc[pydantic,msgspec]'
 
 (Any subset of the extras works — the base package alone gets you `bytes`/`dict` support.)
 
+Wheels cover Linux, macOS and Windows for CPython 3.13 to 3.15, free-threaded builds included.
+
 ## Quickstart
 
 ```python
@@ -49,20 +51,18 @@ asyncio.run(main())
 
 [pyreqwest](https://github.com/MarkusSintonen/pyreqwest) is a genuinely great Rust-backed HTTP
 client, and the inspiration for lothc. Its API is a builder (`client.get(url).build()` before you
-can `.send()`), so lothc gives it the `requests`/`httpx` call shape, and adds its own native
-transport, faster still. pyreqwest stays lothc's transport for HTTP/2 and with `native="off"`.
+can `.send()`), so lothc has the `requests`/`httpx` call shape, on its own Rust transport that
+sends what reqwest sends, faster still.
 
 Where other clients' `.json()` returns an unvalidated `dict`, lothc decodes straight into a
 validated pydantic or msgspec type.
 
 ## Fast
 
-On Linux and macOS, lothc's own native transport (the default) runs async `get(into=Struct)` at
-about **2.2x bare pyreqwest** under load: 97,501 requests a second, each decoded into a validated
-msgspec `Struct`. On its pyreqwest transport (`http2=True`, or `native="off"`), lothc stays close
-to pyreqwest's own throughput.
+lothc runs async `get(into=Struct)` at about **2.2x bare pyreqwest** under load: 97,501 requests a
+second, each decoded into a validated msgspec `Struct`.
 
-![HTTP client throughput race — lothc's native transport finishes first, at more than twice pyreqwest's throughput, and other libraries take much longer](https://raw.githubusercontent.com/RogerThomas/lothc/main/assets/perf-race.svg)
+![HTTP client throughput race — lothc finishes first, at more than twice pyreqwest's throughput, and other libraries take much longer](https://raw.githubusercontent.com/RogerThomas/lothc/main/assets/perf-race.svg)
 
 50,000 requests at concurrency 100 on an AWS `c8a.xlarge`, validation included.
 [Full numbers](https://rogerthomas.github.io/lothc/benchmarks/).
@@ -89,6 +89,7 @@ See [Development](https://rogerthomas.github.io/lothc/development/).
 
 ## License
 
-lothc is [MIT](https://github.com/RogerThomas/lothc/blob/main/LICENSE). It's built on
-[pyreqwest](https://github.com/MarkusSintonen/pyreqwest) (Apache-2.0), which is built on the Rust
-crate [reqwest](https://github.com/seanmonstar/reqwest) (MIT or Apache-2.0). Thanks to both.
+lothc is [MIT](https://github.com/RogerThomas/lothc/blob/main/LICENSE). Its Rust transport is
+built on [hyper](https://github.com/hyperium/hyper) (MIT) and modelled on
+[reqwest](https://github.com/seanmonstar/reqwest) (MIT or Apache-2.0) and
+[pyreqwest](https://github.com/MarkusSintonen/pyreqwest) (Apache-2.0). Thanks to all three.

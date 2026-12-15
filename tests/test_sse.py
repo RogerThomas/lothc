@@ -109,11 +109,10 @@ async def test_sse_transport_error_mid_stream_raises_connection_error(client: HT
 async def test_sse_events_arrive_incrementally_not_buffered_until_stream_end(
     client: HTTPClient,
 ) -> None:
-    """Regression test for pyreqwest's `streamed_read_buffer_limit` default (64KB, see the
-    `RequestInfo`-adjacent dev note in CLAUDE.md) — it withholds every received byte until either
-    that fills or the stream ends, so a small-record SSE stream would arrive as one
-    microseconds-scale burst right at EOF instead of as the server actually writes it (one event
-    per `time.sleep(0.001)` in `tests/_server.py`).
+    """Regression test for a buffered read (reqwest's default `streamed_read_buffer_limit`, 64KB),
+    which withholds every received byte until either that fills or the stream ends, so a
+    small-record SSE stream would arrive as one microseconds-scale burst right at EOF instead of
+    as the server actually writes it (one event per `time.sleep(0.001)` in `tests/_server.py`).
     """
     previous = time.perf_counter()
     deltas: list[float] = []

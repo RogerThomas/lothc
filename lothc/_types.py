@@ -90,7 +90,7 @@ class _InvalidatableAuth(Protocol):
     """A `bearer_auth` callable that can also discard its current token, as `OAuthProvider` does.
 
     The client knows nothing about OAuth: any `bearer_auth` with this method gets the one-shot
-    re-authentication in `_ReauthMiddleware`, which is the whole contract.
+    re-authentication on a 401 (`_reauthenticated`), which is the whole contract.
     """
 
     def __call__(self) -> Awaitable[str]: ...

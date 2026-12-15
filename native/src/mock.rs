@@ -44,6 +44,18 @@ pub(crate) fn set_mock_hook(hook: Option<Py<PyAny>>) {
     drop(previous);
 }
 
+/// A mock's `params=` as a request's URL would carry them: its match values.
+#[pyfunction]
+pub(crate) fn mock_query(query: &Bound<'_, PyAny>) -> PyResult<String> {
+    crate::request::query_string(query)
+}
+
+/// A mock's JSON response body, written as a `json=` request body is.
+#[pyfunction]
+pub(crate) fn mock_json<'py>(py: Python<'py>, value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyBytes>> {
+    Ok(PyBytes::new(py, &crate::json::body(value)?))
+}
+
 /// The installed hook, if any.
 pub(crate) fn hook(py: Python<'_>) -> Option<Py<PyAny>> {
     if !ACTIVE.load(Ordering::Acquire) {

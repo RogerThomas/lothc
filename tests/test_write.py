@@ -77,7 +77,7 @@ class UploadResult(TypedDict):
 
 
 class _BytearrayReader(BytesIO):
-    """A stream whose `read()` gives a `bytearray`, which pyreqwest accepts like `bytes`."""
+    """A stream whose `read()` gives a `bytearray`, which is accepted like `bytes`."""
 
     def read(self, size: int | None = -1) -> bytes:
         # Typed as Any: a `bytearray` breaks `read()`'s declared contract, which is the point.
@@ -954,8 +954,8 @@ def test_sync_data_omits_a_models_none_fields(
 
 
 # --- form= parts that can't be built or sent ------------------------------------------------------
-# Raised where pyreqwest raises them: a file that can't be opened, a part type that isn't one, or a
-# name or value that isn't UTF-8 text, while the form is built, before anything is sent; a file
+# When each is raised: a file that can't be opened, a part type that isn't one, or a name or
+# value that isn't UTF-8 text, while the form is built, before anything is sent; a file
 # that opens but can't be read (a directory), while the body is being sent.
 
 

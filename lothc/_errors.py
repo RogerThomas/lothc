@@ -267,8 +267,8 @@ def _decode_error(
 
 
 class HTTPTransportError(Exception):
-    """Raised when a request never got a response at all — pyreqwest's own exception types
-    never leak through; they're translated to this (or a subclass) at every call site.
+    """Raised when a request never got a usable response: none at all, or the connection failed
+    partway through one.
     """
 
 

@@ -250,8 +250,8 @@ async def test_stream_get_decodes_many_ndjson_lines_arriving_in_one_chunk(
 async def test_stream_get_hands_over_each_chunk_as_it_arrives(
     server_key: str, timeout_client: HTTPClient
 ) -> None:
-    # `/endless` writes 5 bytes every 5ms and never finishes. Held back until pyreqwest's 64KB
-    # default read buffer filled, the first chunk would take over a minute; the 0.5s idle limit
+    # `/endless` writes 5 bytes every 5ms and never finishes. Held back until a 64KB read buffer
+    # (reqwest's default) filled, the first chunk would take over a minute; the 0.5s idle limit
     # turns that into a failure here rather than a hang.
     stream = timeout_client.stream_get("endless", params={"key": server_key})
     started = time.monotonic()

@@ -1,8 +1,8 @@
 """CodSpeed benchmarks for lothc's own per-request overhead.
 
 Every request goes through `lothc_mocker`, so no socket is opened: what is measured is lothc's
-request building (params/headers/body encoding), pyreqwest dispatch and response decoding into
-each supported target, which is the CPU-bound work lothc adds on top of pyreqwest.
+request building (params/headers/body encoding), dispatch and response decoding into each
+supported target, the CPU-bound work of a request short of the network.
 """
 
 import asyncio

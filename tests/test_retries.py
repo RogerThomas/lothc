@@ -251,8 +251,8 @@ def test_sync_backoff_base_scales_the_wait_between_attempts(base_url: str, serve
 
 
 async def test_retry_methods_are_case_insensitive(base_url: str, server_key: str) -> None:
-    # pyreqwest reports methods upper-case, so a lower-case `{"get"}` used to match nothing and
-    # silently turned retries off entirely.
+    # Requests report their methods upper-case, so a lower-case `{"get"}` would match nothing and
+    # silently turn retries off entirely.
     async with HTTPClient(
         base_url=base_url, max_retries=2, retry_methods={"get"}, backoff_base=0.001
     ) as client:
@@ -346,8 +346,8 @@ async def test_max_retry_after_none_honours_any_wait(base_url: str, server_key: 
 
 
 async def test_a_body_cut_off_partway_is_retried(server_key: str, retry_client: HTTPClient) -> None:
-    # Shorter than its `Content-Length`: pyreqwest reports this as a decode error, not a transport
-    # error, so it used to fail the call even with retries left.
+    # Shorter than its `Content-Length`: a body cut off partway, retried like a dropped connection
+    # rather than failing the call with retries left.
     result = (
         await retry_client.get(
             "body-flaky",

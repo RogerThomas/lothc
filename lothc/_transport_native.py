@@ -93,34 +93,25 @@ from ._types import (
 )
 
 
-def _reject_unported_settings(settings: _TransportSettings) -> None:
-    """Refuse, at construction, any setting the sync native transport doesn't implement yet,
-    rather than silently behaving differently from the pyreqwest transport."""
-    unported = {
-        "http2": settings.http2,
-    }
-    for name, used in unported.items():
-        if used:
-            raise NotImplementedError(
-                f'{name}= is not supported by the native transport yet (native="on")'
-            )
+def _reject_sync_http2(settings: _TransportSettings) -> None:
+    """Refuse `http2=True` at construction: the sync pool speaks HTTP/1.1 only."""
+    if settings.http2:
+        raise ValueError("SyncHTTPClient doesn't support HTTP/2 (http2=True): use HTTPClient")
 
 
 def _native_total_timeout(settings: _TransportSettings) -> timedelta | None:
-    """The client's `timeout` as the pyreqwest transport hands its builder it, a `timedelta`, so
-    that a bad one fails on entry with the same error as there (as `_native_idle_timeout`). Each
-    request carries it, unless the call passes its own, converted the same way
-    (`_native_call_timeout`)."""
+    """The client's `timeout` as a `timedelta`, so that a bad one fails on entry (as
+    `_native_idle_timeout`). Each request carries it, unless the call passes its own, converted
+    the same way (`_native_call_timeout`)."""
     if settings.timeout is None:
         return None
     return timedelta(seconds=settings.timeout)
 
 
 def _native_call_timeout(timeout: float) -> timedelta:
-    """A per-call `timeout` as the pyreqwest transport hands its request builder it
-    (`_apply_timeout`): a `timedelta`, so it rounds to the microsecond the same way and a NaN, an
-    infinite or an out-of-range one raises the same error, here, and a negative one the same
-    `ValueError`, from the native side's conversion as from pyreqwest's."""
+    """A per-call `timeout` as a `timedelta`, as reqwest's request builder takes one: it rounds
+    to the microsecond, a NaN, an infinite or an out-of-range one raises here, and a negative one
+    is a `ValueError` from the native side's conversion."""
     return timedelta(seconds=timeout)
 
 
@@ -129,9 +120,9 @@ def _optional_timedelta(seconds: float | None) -> timedelta | None:
 
 
 def _native_connect_options(settings: _TransportSettings) -> _NativeConnectOptions:
-    """`resolve`, `local_address`, `tcp_keepalive`, `connect_timeout` and `read_timeout` as the
-    pyreqwest transport hands its builder them: each address checked as pyreqwest checks it (a
-    `ValueError`), each duration a `timedelta`, so a bad one fails on entry with the same error.
+    """`resolve`, `local_address`, `tcp_keepalive`, `connect_timeout` and `read_timeout` for the
+    native side: each address checked there (a `ValueError`), each duration a `timedelta`, so a
+    bad one fails on entry.
     """
     return _NativeConnectOptions(
         list((settings.resolve or {}).items()),
@@ -143,32 +134,31 @@ def _native_connect_options(settings: _TransportSettings) -> _NativeConnectOptio
 
 
 def _native_idle_timeout(settings: _TransportSettings) -> timedelta | None:
-    """`pool_idle_timeout` as the pyreqwest transport hands it over, a `timedelta` (`None` is
-    reqwest's 90s), so a bad value fails on entry with the same error as there (pyo3's conversion
-    rejects a negative one; `timedelta` itself a NaN or an enormous one)."""
+    """`pool_idle_timeout` as a `timedelta` (`None` is reqwest's 90s), so a bad value fails on
+    entry (pyo3's conversion rejects a negative one; `timedelta` itself a NaN or an enormous
+    one)."""
     if settings.pool_idle_timeout is None:
         return None
     return timedelta(seconds=settings.pool_idle_timeout)
 
 
 def _native_pool_timeout(settings: _TransportSettings) -> timedelta | None:
-    """`pool_timeout` as the pyreqwest transport hands it over, a `timedelta`, so a bad value fails
-    on entry with the same error as there (as `_native_idle_timeout`). It only bounds a wait for
-    one of `max_connections`' slots, so without that it does nothing, as on pyreqwest."""
+    """`pool_timeout` as a `timedelta`, so a bad value fails on entry (as `_native_idle_timeout`).
+    It only bounds a wait for one of `max_connections`' slots, so without that it does nothing."""
     if settings.pool_timeout is None:
         return None
     return timedelta(seconds=settings.pool_timeout)
 
 
 def _native_no_proxy(settings: _TransportSettings) -> str | None:
-    """`no_proxy` as the pyreqwest transport hands it over, one comma-separated list."""
+    """`no_proxy` as one comma-separated list."""
     return None if settings.no_proxy is None else ",".join(settings.no_proxy)
 
 
 def _static_authorization(
     bearer_token: str | None, basic_auth: tuple[str, str | None] | None
 ) -> str | None:
-    """The `Authorization` value a static `bearer_token`/`basic_auth` sends, as pyreqwest writes
+    """The `Authorization` value a static `bearer_token`/`basic_auth` sends, as reqwest writes
     it: basic auth is `user:` plus the password if there is one (a `None` password keeps the colon).
 
     >>> _static_authorization(None, ("user", None))
@@ -204,8 +194,8 @@ def _multipart_boundary() -> str:
 class _NativeForm:
     """A `form=` body as the native side builds it (`native/src/multipart.rs`), each time its
     request is prepared: `sync_parts()` or `async_parts()` describes the parts afresh, and the
-    boundary is drawn once per call, so a replayed attempt (only an empty form is ever replayed,
-    as on pyreqwest) carries the same one, as a copy of pyreqwest's request does. The native side
+    boundary is drawn once per call, so a replayed attempt (only an empty form is ever replayed)
+    carries the same one. The native side
     calls the one for its pool's kind of client, since only an async one can pull a file part
     streamed from an async iterable: a method each, not an `async_client=` argument, which the
     native side would build a `dict` for on every form request."""
@@ -237,11 +227,10 @@ def _native_body(
     *,
     infer_mime_type_from_file_extension: bool,
 ) -> tuple[object, _NativeBody]:
-    """`_attach_body` for the native transport: a model's or Struct's JSON encoded here exactly
-    as `_attach_json_body` encodes it, a `dict`/`list` left for the native side to serialize as
-    pyreqwest's `body_json` does (sorted keys, serde_json's numbers), `data=` as pairs, and
-    `form=` described part by part only once the native side builds it, after the request's
-    headers, as pyreqwest builds its form after them."""
+    """A request's body as the native side takes it: a model's or Struct's JSON encoded here, a
+    `dict`/`list` left for the native side to serialize (sorted keys, serde_json's numbers),
+    `data=` as pairs, and `form=` described part by part only once the native side builds it,
+    after the request's headers."""
     provided_bodies = [body for body in (json, data, form, content) if body is not None]
     if len(provided_bodies) > 1:
         raise ValueError("Provide at most one of 'json', 'data', 'form' or 'content'")
@@ -291,20 +280,20 @@ def _eager_headers(raw_headers: RawHeaders) -> CaseInsensitiveDict:
 class _NativeBuilderError(ValueError):
     """The `__cause__` of the `HTTPTransportError` the native transport raises for a request that
     can never be sent (a scheme other than http(s), a redirect to one, a query value it can't
-    encode), as pyreqwest's is its `BuilderError`, also a `ValueError`: permanent, so `sse()`
+    encode), a `ValueError`: permanent, so `sse()`
     doesn't reconnect for it (`_NativeStreamSource.permanent`)."""
 
 
 class _NativeDecodeError(Exception):
     """The `__cause__` of the `HTTPConnectionError` the native transport raises for a body that
-    arrived whole but couldn't be decompressed, as pyreqwest's is its `DecodeError`: a connection
+    arrived whole but couldn't be decompressed: a connection
     failure a retry can't fix, so the retry loop leaves it be (`_native_retryable`)."""
 
 
 class _NativeRequestError(Exception):
     """The `__cause__` of the `HTTPConnectionError` the native transport raises for an HTTP/2
-    failure that none of pyreqwest's connection patterns match (a stream the server reset), as
-    pyreqwest raises its bare `RequestError` for one: not retried (`_native_retryable`)."""
+    failure that none of reqwest's connection patterns match (a stream the server reset): not
+    retried (`_native_retryable`)."""
 
 
 def _native_builder_error(message: str) -> HTTPTransportError:
@@ -342,12 +331,10 @@ def _native_decode_failure(
 
 
 def _native_retryable(error: HTTPTransportError) -> bool:
-    """`_is_retryable_send_error` for the native transport's exceptions (`_retried`'s
-    `retryable`): a timeout or a failed
+    """Whether a retry can fix a transport error (`_retried`'s `retryable`): a timeout or a failed
     connection (a body cut off partway included), but not a body that couldn't be decompressed or
     an HTTP/2 stream the server reset, and none of the plain `HTTPTransportError`s (a redirect
-    that can't be followed, a request that can't be built), which the pyreqwest transport doesn't
-    retry either (`_pyreqwest_retryable`)."""
+    that can't be followed, a request that can't be built)."""
     if not isinstance(error, (HTTPConnectionError, HTTPTimeoutError)):
         return False
     return not isinstance(error.__cause__, (_NativeDecodeError, _NativeRequestError))
@@ -356,7 +343,7 @@ def _native_retryable(error: HTTPTransportError) -> bool:
 @dataclass(slots=True)
 class _NativeGlue:
     """lothc's own classes and helpers, which the native pools build every result from, so what
-    a caller gets back is exactly what the pyreqwest transport returns or raises."""
+    a caller gets back is always lothc's own `Response` or exception."""
 
     response: Callable[..., Response[Any, Any]]
     request_info: Callable[[str, str, str, str | None], RequestInfo]
@@ -412,8 +399,7 @@ def _sent_bearer_token(token: str, *headers: Mapping[str, str] | None) -> str | 
 
 def _without_authorization(headers: dict[str, str] | None) -> dict[str, str] | None:
     """`headers` (the call's, or a `request_hook=`'s) minus any `Authorization`, for the
-    re-authenticated retry, whose fresh token replaces it (as `_ReauthMiddleware` overwrites the
-    header)."""
+    re-authenticated retry, whose fresh token replaces it."""
     if headers is None:
         return None
     return {name: value for name, value in headers.items() if name.lower() != "authorization"}
@@ -433,7 +419,7 @@ def _finish_undecoded(
     """The `Response` (or status error, or with `defer_error` the deferred error response) for an
     exchange that went out undecoded so its status could be seen first (a 401 to re-authenticate,
     a status to retry): what the native side would otherwise have built in one pass. `elapsed`
-    spans every attempt, as pyreqwest's does. `ruled` is the status error a `retry=` rule was
+    spans every attempt. `ruled` is the status error a `retry=` rule was
     shown for `response`, if any: raised or kept as is."""
     if response.status >= 400:
         if defer_error:
@@ -511,7 +497,7 @@ class _FirstExchange:
 @dataclass(slots=True)
 class _NativeCall:
     """A buffered request as the pool's `request` takes it, kept for each exchange the middleware
-    chain makes (`_NativeTransport._send_through_middleware`), as pyreqwest's retries copy it."""
+    chain makes (`_NativeTransport._send_through_middleware`)."""
 
     method: str
     path: str
@@ -520,8 +506,8 @@ class _NativeCall:
     body: object
     body_kind: _NativeBody
     timeout: timedelta | None
-    # Whether it may be sent more than once: not with a multipart body that has parts, which
-    # pyreqwest can't copy (`_replayable_copy`), so neither a retry nor a 401 replays it.
+    # Whether it may be sent more than once: not with a multipart body that has parts, whose
+    # streamed body can't be copied, so neither a retry nor a 401 replays it.
     replayable: bool = True
 
 
@@ -617,7 +603,7 @@ class _NativeStreamAuth:
     """How a native stream authenticates (all `None` for `skip_auth=True`): `bearer_auth`'s token,
     else `static`, the `Authorization` a `bearer_token`/`basic_auth` sends. With `reauth`, a 401
     invalidates the token it went out with and, for an idempotent verb (`retry`), the request goes
-    once more with a fresh one (`_ReauthMiddleware`)."""
+    once more with a fresh one (`_reauthenticated`)."""
 
     bearer_auth: AuthProvider | None
     static: str | None
@@ -650,7 +636,7 @@ class _NativeStreamSource:  # pylint: disable=too-many-instance-attributes
     exceptions, so there are no `failures` to translate. With the call's `check_status`, an error
     status's body is read here and raised as `_check_status` raises it; with `retries`, the head
     is retried through `_retried`, each attempt on a stream of its own whose 401 re-authenticates
-    as `_ReauthMiddleware` does, the same order as the pyreqwest transport's. With a
+    as a buffered request's does, in the same order. With a
     `request_hook=`, each attempt makes its own stream with the hook's headers, and the hook's
     context ends once the head has arrived."""
 
@@ -750,7 +736,7 @@ class _NativeStreamSource:  # pylint: disable=too-many-instance-attributes
 
     async def _attempt(self) -> tuple[_ResponseHead, RawHeaders]:
         """One attempt, re-authenticated: on `prepare`'s stream the first time, on a new one with
-        the same auth for every retry, as pyreqwest retries a copy of the request as built."""
+        the same auth for every retry, as a retry resends the request as built."""
         request = self._request
         hook = self._hook
         if hook is not None and request is not None:
@@ -951,7 +937,7 @@ class _SyncNativeStreamSource:  # pylint: disable=too-many-instance-attributes
 
     def _attempt(self) -> tuple[_ResponseHead, RawHeaders]:
         """One attempt, re-authenticated: on `prepare`'s stream the first time, on a new one with
-        the same auth for every retry, as pyreqwest retries a copy of the request as built."""
+        the same auth for every retry, as a retry resends the request as built."""
         request = self._request
         hook = self._hook
         if hook is not None and request is not None:
@@ -1069,18 +1055,15 @@ class _SyncNativeStreamSource:  # pylint: disable=too-many-instance-attributes
 # `_SyncNativeTransport`, plus the loop's `_connections`, which the sync transport has no need of.
 @dataclass(slots=True, eq=False, repr=False)
 class _NativeTransport:  # pylint: disable=too-many-instance-attributes
-    """`HTTPClient`'s native transport, selected by `native=` (`_uses_native_transport`) when a
-    client is constructed: lothc's own HTTP/1.1 and HTTP/2 client in `lothc._native` (hyper on
-    the asyncio loop's thread, no tokio, see `native/src/pool.rs`), behind the same seam as
-    `_PyreqwestTransport`.
+    """`HTTPClient`'s transport: lothc's own HTTP/1.1 and HTTP/2 client in `lothc._native` (hyper
+    on the asyncio loop's thread, no tokio, see `native/src/pool.rs`).
 
-    Requests are built the way the pyreqwest transport builds them, byte for byte, and results
-    come back as lothc's own `Response`/exceptions, built by the native side in one pass from
-    `_NativeGlue`. The streaming verbs and `download` share the pyreqwest transport's
-    implementation (`_streaming.py`, `_sse.py`), fed by `_NativeStreamSource`. Redirects are
-    followed natively, inside each exchange, as reqwest follows them inside `send()`; retries and
-    re-authentication run here around the exchanges, as pyreqwest's middleware runs around
-    `send()`. See `_SyncNativeTransport` for the sync mirror.
+    Requests are built as reqwest builds them, and results come back as lothc's own
+    `Response`/exceptions, built by the native side in one pass from `_NativeGlue`. The streaming
+    verbs and `download` share one implementation (`_streaming.py`, `_sse.py`), fed by
+    `_NativeStreamSource`. Redirects are followed natively, inside each exchange, as reqwest
+    follows them inside `send()`; retries and re-authentication run here around the exchanges.
+    See `_SyncNativeTransport` for the sync mirror.
 
     `repr=False`: a generated repr would print the bearer token or basic-auth password.
     """
@@ -1096,7 +1079,7 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
     _idempotent_methods: frozenset[str]
     # The `Authorization` a static `bearer_token`/`basic_auth` sends, built once.
     _static_auth: str | None = _dataclass_field(init=False)
-    # `bearer_auth`, when it can `invalidate()` a rejected token (`_ReauthMiddleware`'s case).
+    # `bearer_auth`, when it can `invalidate()` a rejected token (`_reauthenticated`).
     _reauth: _InvalidatableAuth | None = _dataclass_field(init=False)
     # The client's retry policy, which `_call_retries` reads each call's retries from.
     _retry: _RetryPolicy = _dataclass_field(init=False)
@@ -1104,8 +1087,8 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
     # through `_send_through_middleware`, inside `_through_hook`.
     _request_hook: _RequestHookFactory | None = _dataclass_field(init=False)
     # The longest gap `stream_get`/`stream_post`/`download` tolerate between chunks: the client's
-    # `timeout`, unless `read_timeout` was set, which the native side then enforces at the socket
-    # (see `_PyreqwestTransport`). Not applied to `sse`.
+    # `timeout`, unless `read_timeout` was set, which the native side then enforces at the
+    # socket. Not applied to `sse`, whose quiet gaps are legitimate.
     _stream_idle_timeout: float | None = _dataclass_field(init=False)
     # The client's `timeout`, converted on entry (`_native_total_timeout`): each request's, unless
     # the call passes its own.
@@ -1191,7 +1174,7 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
         response: Response[Any, Any],
         hook_headers: dict[str, str] | None,
     ) -> Response[Any, Any]:
-        """`_ReauthMiddleware` on a 401: the rejected token (`token`, unless the call's or the
+        """A 401 re-authenticated: the rejected token (`token`, unless the call's or the
         hook's headers replaced it) is invalidated, and an idempotent request goes out once more
         with a fresh one."""
         sent = _sent_bearer_token(token, call.headers, hook_headers)
@@ -1228,9 +1211,9 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
         hook: _AttemptHook | None,
         first: _FirstExchange | None,
     ) -> Response[Any, Any]:
-        """One pass through `_ReauthMiddleware` (`_reauthenticated`), with the hook's headers for
-        this attempt, if any. Each exchange comes back undecoded and unraised, so its status is
-        seen first. The first takes `first`'s outcome, if the call made one already."""
+        """One pass through `_reauthenticated`, with the hook's headers for this attempt, if any.
+        Each exchange comes back undecoded and unraised, so its status is seen first. The first
+        takes `first`'s outcome, if the call made one already."""
         if first is not None and not first.spent:
             response = first.take()
         else:
@@ -1274,11 +1257,11 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
         retries: int,
         hook: _AttemptHook | None,
     ) -> Response[Any, Any]:
-        """The pyreqwest transport's order: `_retried` (up to `retries` times) around
-        `_ReauthMiddleware` (for a `bearer_auth` that can invalidate), each `_attempt`. The auth is
-        fetched once, before either, as pyreqwest applies it to the request each attempt copies,
-        so `.elapsed` starts after it. With a `hook` (the client's `request_hook=`, the call made
-        through `_through_hook`), it's entered for each attempt."""
+        """`_retried` (up to `retries` times) around `_reauthenticated` (for a `bearer_auth` that
+        can invalidate), each `_attempt`. The auth is fetched once, before either, and applied to
+        the request each attempt resends, so `.elapsed` starts after it. With a `hook` (the
+        client's `request_hook=`, the call made through `_through_hook`), it's entered for each
+        attempt."""
         reauth = None if skip_auth else self._reauth
         token = None
         if skip_auth:
@@ -1402,7 +1385,7 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
         total_timeout = _native_total_timeout(settings)
         connect = _native_connect_options(settings)
         connections = _LoopConnections(event_loop, connect)
-        # A plain `ValueError` from the native one, as `_client_build_error` makes pyreqwest's.
+        # A plain `ValueError`: `ClientBuildError` is the native module's own class.
         try:
             pool = _NativePool(
                 settings.base_url or None,
@@ -1471,7 +1454,7 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
         raises: _RaisesArg | None,
         max_retries: int | None,
     ) -> Response[Any, Any]:
-        """Every body verb's shared path, as `_PyreqwestTransport.send`. The hot path awaits the
+        """Every body verb's shared path. The hot path awaits the
         pool's Future right here (no further coroutine), and a plain-`dict` `params`/`headers`
         goes to the native side as is, skipping lothc's Python encoders."""
         error_class = _call_raises(raises, self._raises)
@@ -1678,7 +1661,7 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
         reconnect_delay: float,
         reconnect_on_close: bool,
     ) -> AsyncGenerator[SSEEvent[Any]]:
-        """`_PyreqwestTransport.sse`. `timeout` is each connection's total cap, if given."""
+        """`sse()`'s events. `timeout` is each connection's total cap, if given."""
         call = _StreamCall(
             params,
             headers,
@@ -1714,8 +1697,8 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
         raises: _RaisesArg | None,
         max_retries: int | None,
     ) -> AsyncGenerator[Any]:
-        """`_PyreqwestTransport.stream_lines`: not a generator itself, so a closed client raises
-        at the call."""
+        """`stream_get`/`stream_post`: raw chunks, or one decoded value per line with `into`. Not
+        a generator itself, so a closed client raises at the call."""
         pool = self._native_pool
         if pool is None:
             raise self._closed_error()
@@ -1772,19 +1755,16 @@ class _NativeTransport:  # pylint: disable=too-many-instance-attributes
 
 @dataclass(slots=True, eq=False, repr=False)
 class _SyncNativeTransport:
-    """`SyncHTTPClient`'s native transport, selected by `native=` (`_uses_native_transport`) when
-    a client is constructed: lothc's own HTTP/1.1 client in `lothc._native` (hyper driven on the
-    calling thread, waiting in `poll(2)` with the GIL released, see `native/src/sync_pool.rs`),
-    behind the same seam as `_SyncPyreqwestTransport`. Threads share one client's connections.
+    """`SyncHTTPClient`'s transport: lothc's own HTTP/1.1 client in `lothc._native` (hyper driven
+    on the calling thread, waiting in `poll(2)` with the GIL released, see
+    `native/src/sync_pool.rs`). Threads share one client's connections.
 
-    Requests are built the way the pyreqwest transport builds them, byte for byte, and results
-    come back as lothc's own `Response`/exceptions, built by the native side in one pass from
-    `_NativeGlue`. The streaming verbs and `download` share the pyreqwest transport's
-    implementation (`_streaming.py`, `_sse.py`), fed by `_SyncNativeStreamSource`. Redirects,
-    retries and re-authentication as `_NativeTransport`. Anything not ported yet is a
-    `NotImplementedError` naming it, never a silent difference: unported client settings at
-    construction (`_reject_unported_settings`), which `http2=True` still is here. See
-    `_NativeTransport` for the async mirror.
+    Requests are built as reqwest builds them, and results come back as lothc's own
+    `Response`/exceptions, built by the native side in one pass from `_NativeGlue`. The streaming
+    verbs and `download` share one implementation (`_streaming.py`, `_sse.py`), fed by
+    `_SyncNativeStreamSource`. Redirects, retries and re-authentication as `_NativeTransport`;
+    `http2=True` is a `ValueError` at construction (`_reject_sync_http2`). See `_NativeTransport`
+    for the async mirror.
 
     `repr=False`: a generated repr would print the bearer token or basic-auth password.
     """
@@ -1800,7 +1780,7 @@ class _SyncNativeTransport:
     _idempotent_methods: frozenset[str]
     # The `Authorization` a static `bearer_token`/`basic_auth` sends, built once.
     _static_auth: str | None = _dataclass_field(init=False)
-    # `bearer_auth`, when it can `invalidate()` a rejected token (`_ReauthMiddleware`'s case).
+    # `bearer_auth`, when it can `invalidate()` a rejected token (`_reauthenticated`).
     _reauth: _SyncInvalidatableAuth | None = _dataclass_field(init=False)
     # The client's retry policy, which `_call_retries` reads each call's retries from.
     _retry: _RetryPolicy = _dataclass_field(init=False)
@@ -1808,8 +1788,8 @@ class _SyncNativeTransport:
     # through `_send_through_middleware`, inside `_through_hook`.
     _request_hook: _RequestHookFactory | None = _dataclass_field(init=False)
     # The longest gap `stream_get`/`stream_post`/`download` tolerate between chunks: the client's
-    # `timeout`, unless `read_timeout` was set, which the native side then enforces at the socket
-    # (see `_PyreqwestTransport`). Not applied to `sse`.
+    # `timeout`, unless `read_timeout` was set, which the native side then enforces at the
+    # socket. Not applied to `sse`, whose quiet gaps are legitimate.
     _stream_idle_timeout: float | None = _dataclass_field(init=False)
     # The client's `timeout`, converted on entry (`_native_total_timeout`): each request's, unless
     # the call passes its own.
@@ -1820,7 +1800,7 @@ class _SyncNativeTransport:
     _native_pool: _NativeSyncPool | None = _dataclass_field(default=None, init=False)
 
     def __post_init__(self) -> None:
-        _reject_unported_settings(self._settings)
+        _reject_sync_http2(self._settings)
         self._static_auth = _static_authorization(self._bearer_token, self._basic_auth)
         self._reauth = (
             self._bearer_auth if isinstance(self._bearer_auth, _SyncInvalidatableAuth) else None
@@ -1890,7 +1870,7 @@ class _SyncNativeTransport:
         response: Response[Any, Any],
         hook_headers: dict[str, str] | None,
     ) -> Response[Any, Any]:
-        """`_ReauthMiddleware` on a 401: the rejected token (`token`, unless the call's or the
+        """A 401 re-authenticated: the rejected token (`token`, unless the call's or the
         hook's headers replaced it) is invalidated, and an idempotent request goes out once more
         with a fresh one."""
         sent = _sent_bearer_token(token, call.headers, hook_headers)
@@ -1927,9 +1907,9 @@ class _SyncNativeTransport:
         hook: _AttemptHook | None,
         first: _FirstExchange | None,
     ) -> Response[Any, Any]:
-        """One pass through `_ReauthMiddleware` (`_reauthenticated`), with the hook's headers for
-        this attempt, if any. Each exchange comes back undecoded and unraised, so its status is
-        seen first. The first takes `first`'s outcome, if the call made one already."""
+        """One pass through `_reauthenticated`, with the hook's headers for this attempt, if any.
+        Each exchange comes back undecoded and unraised, so its status is seen first. The first
+        takes `first`'s outcome, if the call made one already."""
         if first is not None and not first.spent:
             response = first.take()
         else:
@@ -2090,7 +2070,7 @@ class _SyncNativeTransport:
             raise RuntimeError("This SyncHTTPClient is already open; enter it once at a time.")
         settings = self._settings
         total_timeout = _native_total_timeout(settings)
-        # A plain `ValueError` from the native one, as `_client_build_error` makes pyreqwest's.
+        # A plain `ValueError`: `ClientBuildError` is the native module's own class.
         try:
             self._native_pool = _NativeSyncPool(
                 settings.base_url or None,
@@ -2147,7 +2127,7 @@ class _SyncNativeTransport:
         raises: _RaisesArg | None,
         max_retries: int | None,
     ) -> Response[Any, Any]:
-        """Every body verb's shared path, as `_SyncPyreqwestTransport.send`. A plain-`dict`
+        """Every body verb's shared path. A plain-`dict`
         `params`/`headers` goes to the native side as is, skipping lothc's Python encoders."""
         error_class = _call_raises(raises, self._raises)
         retries = _call_retries(self._retry, method, max_retries)
@@ -2349,7 +2329,7 @@ class _SyncNativeTransport:
         reconnect_on_close: bool,
         interruptible: bool,
     ) -> Generator[SSEEvent[Any]]:
-        """`_SyncPyreqwestTransport.sse`. `timeout` is each connection's total cap, if given."""
+        """`sse()`'s events. `timeout` is each connection's total cap, if given."""
         call = _StreamCall(
             params,
             headers,
@@ -2387,8 +2367,8 @@ class _SyncNativeTransport:
         max_retries: int | None,
         interruptible: bool,
     ) -> Generator[Any]:
-        """`_SyncPyreqwestTransport.stream_lines`: not a generator itself, so a closed client
-        raises at the call."""
+        """`stream_get`/`stream_post`: raw chunks, or one decoded value per line with `into`. Not
+        a generator itself, so a closed client raises at the call."""
         pool = self._native_pool
         if pool is None:
             raise self._closed_error()

@@ -51,9 +51,6 @@ type Lib = Literal[
     "lothc",
     "lothc-msgspec",
     "lothc-pydantic",
-    "lothc-native",
-    "lothc-native-msgspec",
-    "lothc-native-pydantic",
 ]
 
 type Tag = Literal["rust", "async", "web", "performance"]
@@ -334,9 +331,6 @@ def _build_client(
         "lothc",
         "lothc-msgspec",
         "lothc-pydantic",
-        "lothc-native",
-        "lothc-native-msgspec",
-        "lothc-native-pydantic",
     ],
     url: str,
     concurrency: int,
@@ -372,10 +366,7 @@ def _build_client(
 def _build_client(lib: Lib, url: str, concurrency: int) -> AbstractAsyncContextManager[AnyClient]:
     """Return an async context manager yielding a ready-to-use client for `lib`."""
     if lib in ("lothc", "lothc-msgspec", "lothc-pydantic"):
-        return HTTPClient(base_url=url, native="off")
-
-    if lib in ("lothc-native", "lothc-native-msgspec", "lothc-native-pydantic"):
-        return HTTPClient(base_url=url, native="on")
+        return HTTPClient(base_url=url)
 
     if lib == "httpx":
         return httpx.AsyncClient(base_url=url)
@@ -416,9 +407,6 @@ def _build_sync_client(
         "lothc",
         "lothc-msgspec",
         "lothc-pydantic",
-        "lothc-native",
-        "lothc-native-msgspec",
-        "lothc-native-pydantic",
     ],
     url: str,
 ) -> AbstractContextManager[SyncHTTPClient]: ...
@@ -445,10 +433,7 @@ def _build_sync_client(lib: Lib, url: str) -> AbstractContextManager[AnySyncClie
     names as `_build_client` (its async counterpart) — sync-vs-async is conveyed by which of the
     two you call, not by the name."""
     if lib in ("lothc", "lothc-msgspec", "lothc-pydantic"):
-        return SyncHTTPClient(base_url=url, native="off")
-
-    if lib in ("lothc-native", "lothc-native-msgspec", "lothc-native-pydantic"):
-        return SyncHTTPClient(base_url=url, native="on")
+        return SyncHTTPClient(base_url=url)
 
     if lib == "httpx":
         return httpx.Client(base_url=url)
@@ -540,7 +525,7 @@ async def _measure_peak_memory[ClientT](
     Python-level allocation in MB. Deliberately a separate pass — tracemalloc
     hooks every allocation, which would otherwise skew the timed pass above.
     Only tracks CPython object allocations, so Rust/C-side heap use (e.g.
-    pyreqwest's) isn't reflected — this measures Python-side wrapper overhead,
+    lothc's native transport's) isn't reflected — this measures Python-side wrapper overhead,
     not total process memory."""
     tracemalloc.start()
     try:
@@ -625,9 +610,6 @@ def _parse_sync_libs(libs: str) -> list[Lib]:
         "lothc",
         "lothc-msgspec",
         "lothc-pydantic",
-        "lothc-native",
-        "lothc-native-msgspec",
-        "lothc-native-pydantic",
     )
     result: list[Lib] = []
     for name in libs.split():
@@ -642,7 +624,6 @@ async def single_call(
     *,
     libs: str = (
         "httpx httpx2 pyreqwest aiohttp niquests aiosonic lothc lothc-msgspec lothc-pydantic"
-        " lothc-native lothc-native-msgspec lothc-native-pydantic"
     ),
     concurrency: int = 1,
     total_requests: int = 1000,
@@ -675,10 +656,7 @@ async def single_call(
 async def single_call_sync(
     url: str = "http://127.0.0.1:3000",
     *,
-    libs: str = (
-        "httpx httpx2 niquests requests pyreqwest lothc lothc-msgspec lothc-pydantic"
-        " lothc-native lothc-native-msgspec lothc-native-pydantic"
-    ),
+    libs: str = "httpx httpx2 niquests requests pyreqwest lothc lothc-msgspec lothc-pydantic",
     concurrency: int = 1,
     total_requests: int = 1000,
     warmup: int = 100,
@@ -720,17 +698,11 @@ def _run_sync_lib(
         "lothc",
         "lothc-msgspec",
         "lothc-pydantic",
-        "lothc-native",
-        "lothc-native-msgspec",
-        "lothc-native-pydantic",
     ):
         fetcher = {
             "lothc": _fetch_one_lothc_sync,
             "lothc-msgspec": _fetch_one_lothc_msgspec_sync,
             "lothc-pydantic": _fetch_one_lothc_pydantic_sync,
-            "lothc-native": _fetch_one_lothc_sync,
-            "lothc-native-msgspec": _fetch_one_lothc_msgspec_sync,
-            "lothc-native-pydantic": _fetch_one_lothc_pydantic_sync,
         }[lib]
         with _build_sync_client(lib, url) as client:
             timings, total_time, cpu_time = _time_run_sequential_sync(
@@ -805,7 +777,7 @@ async def _run_one(
             timings, total_time, cpu_time, peak_mem_mb = _run_sync_lib(
                 lib, url, total_requests, warmup
             )
-        elif lib == "lothc" or lib == "lothc-native":
+        elif lib == "lothc":
             async with _build_client(lib, url, concurrency) as client:
                 timings, total_time, cpu_time = await _time_run(
                     _fetch_one_lothc, client, total_requests, concurrency, warmup
@@ -813,7 +785,7 @@ async def _run_one(
                 peak_mem_mb = await _measure_peak_memory(
                     _fetch_one_lothc, client, total_requests, concurrency
                 )
-        elif lib == "lothc-msgspec" or lib == "lothc-native-msgspec":
+        elif lib == "lothc-msgspec":
             async with _build_client(lib, url, concurrency) as client:
                 timings, total_time, cpu_time = await _time_run(
                     _fetch_one_lothc_msgspec, client, total_requests, concurrency, warmup
@@ -821,7 +793,7 @@ async def _run_one(
                 peak_mem_mb = await _measure_peak_memory(
                     _fetch_one_lothc_msgspec, client, total_requests, concurrency
                 )
-        elif lib == "lothc-pydantic" or lib == "lothc-native-pydantic":
+        elif lib == "lothc-pydantic":
             async with _build_client(lib, url, concurrency) as client:
                 timings, total_time, cpu_time = await _time_run(
                     _fetch_one_lothc_pydantic, client, total_requests, concurrency, warmup
@@ -993,7 +965,6 @@ async def main(
     *,
     libs: str = (
         "httpx httpx2 pyreqwest aiohttp niquests aiosonic lothc lothc-msgspec lothc-pydantic"
-        " lothc-native lothc-native-msgspec lothc-native-pydantic"
     ),
     concurrency: int = 50,
     total_requests: int = 1000,

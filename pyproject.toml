@@ -6,12 +6,12 @@ name = "lothc"
 # release-please (`release-type: python`, see CLAUDE.md) bumps it on each release PR, and maturin
 # takes it over native/Cargo.toml's version.
 version = "0.4.1"
-description = "Lord Of The Http Clients — a typed HTTP client built on pyreqwest, with first-class pydantic and msgspec support"
+description = "Lord Of The Http Clients — a typed HTTP client with its own Rust transport and first-class pydantic and msgspec support"
 readme = "README.md"
 requires-python = ">=3.13"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = ["pyreqwest>=0.13.0", "typing-extensions>=4.13.0"]
+dependencies = ["typing-extensions>=4.13.0"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -41,7 +41,7 @@ testing = ["pytest>=9.0.2"]
 # 621 entry points have no extras-marker mechanism (unlike `optional-dependencies` itself), so
 # this loads in ANY environment with pytest present, whether or not `lothc[testing]` was
 # installed — confirmed by inspecting a built wheel's entry_points.txt. Importing lothc/testing.py
-# is always safe (pyreqwest, its only non-pytest import, is a hard dependency), so this is a
+# is always safe (it needs only pytest and lothc itself), so this is a
 # deliberate tradeoff: zero-config discovery for the common case (pytest already in the consumer's
 # dev deps) over a hard extras gate, which entry points can't express anyway.
 [project.entry-points.pytest11]
@@ -82,6 +82,7 @@ perf = [
     "httpx>=0.28.1",
     "httpx2>=2.12.0",
     "niquests>=3.21.0",
+    "pyreqwest>=0.13.0",
     "requests>=2.34.2",
     "types-requests>=2.33.0.20260712",
 ]

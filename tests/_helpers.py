@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 import subprocess
 import sys
 import time
@@ -21,13 +20,6 @@ type EventsParams = dict[str, str | float]
 def _icacls(path: Path, *arguments: str) -> None:
     """Edit `path`'s Windows ACL; `*S-1-1-0` is everyone."""
     subprocess.run(["icacls", str(path), *arguments], check=True, capture_output=True)
-
-
-def native_by_default() -> bool:
-    """Whether a client built without `native=` gets the native transport in this run:
-    `LOTHC_TRANSPORT` (`task test-native`/`task test-pyreqwest`) if set, else what `"auto"`
-    picks, native."""
-    return os.environ.get("LOTHC_TRANSPORT") != "pyreqwest"
 
 
 def echoed_headers(result: dict[str, Any]) -> dict[str, str]:
@@ -122,30 +114,25 @@ async def post_failing_form(
     client: HTTPClient, base_url: str, key: str, form: Form
 ) -> dict[str, Any]:
     """What the server received of `form`, posted to `/partial-body`, whose file part opens but
-    fails to read (`opens_but_fails_to_read`): the request fails, sent as far as that read.
-
-    pyreqwest now and then sends nothing at all: when tokio's read of the file, on its blocking
-    thread, has failed before hyper polls it, hyper drops what it had buffered unwritten (2 tries
-    in 15,000 on a Mac held to its efficiency cores). So a try the server saw none of is made
-    again, twice at most; whatever does arrive is checked."""
-    for _ in range(3):
-        with pytest.raises(HTTPConnectionError):
-            await client.post("partial-body", params={"key": key}, form=form)
-        if (seen := _partial_body_seen(base_url, key)) is not None:
-            return seen
-    raise AssertionError(f"/partial-body recorded nothing for {key}")
+    fails to read (`opens_but_fails_to_read`): the request fails, sent as far as that read."""
+    with pytest.raises(HTTPConnectionError):
+        await client.post("partial-body", params={"key": key}, form=form)
+    seen = _partial_body_seen(base_url, key)
+    if seen is None:
+        raise AssertionError(f"/partial-body recorded nothing for {key}")
+    return seen
 
 
 def sync_post_failing_form(
     client: SyncHTTPClient, base_url: str, key: str, form: Form
 ) -> dict[str, Any]:
     """`post_failing_form`, from a sync client."""
-    for _ in range(3):
-        with pytest.raises(HTTPConnectionError):
-            client.post("partial-body", params={"key": key}, form=form)
-        if (seen := _partial_body_seen(base_url, key)) is not None:
-            return seen
-    raise AssertionError(f"/partial-body recorded nothing for {key}")
+    with pytest.raises(HTTPConnectionError):
+        client.post("partial-body", params={"key": key}, form=form)
+    seen = _partial_body_seen(base_url, key)
+    if seen is None:
+        raise AssertionError(f"/partial-body recorded nothing for {key}")
+    return seen
 
 
 async def arrived(base_url: str, key: str) -> None:

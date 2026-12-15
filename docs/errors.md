@@ -17,8 +17,7 @@ Three failure classes, never unified:
   [below](#httpdecodeerror).
 - **`HTTPTransportError`** — no usable response: either none arrived at all, or the connection
   failed partway through one (a body cut short raises `HTTPConnectionError`). Its subclasses are
-  `HTTPTimeoutError` and `HTTPConnectionError`. pyreqwest's own exception types never leak
-  through; they're translated to these at every call site.
+  `HTTPTimeoutError` and `HTTPConnectionError`.
 
 Using a client after its `with`/`async with` block has exited raises a plain `RuntimeError`: that's
 a bug in the calling code, not a network failure, so it deliberately isn't an `HTTPTransportError`

@@ -1,5 +1,5 @@
 """`HTTPDecodeError`: a successful response lothc received but couldn't decode, carrying the raw
-response. Each test runs on both transports (`task test-native`, `task test-pyreqwest`)."""
+response."""
 
 import pickle
 

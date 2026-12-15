@@ -104,7 +104,7 @@ async def test_get_writes_query_values_as_their_wire_strings(client: HTTPClient)
 
 
 async def test_get_writes_an_int_outside_64_bits_as_its_exact_digits(client: HTTPClient) -> None:
-    # pyreqwest turns an int past the signed 64-bit range into a float (`9.223372036854776e18`),
+    # An int past the signed 64-bit range isn't turned into a float (`9.223372036854776e18`),
     # silently changing it; it goes out as its own digits, a repeat's elements included.
     result = (
         await client.get(
@@ -335,11 +335,10 @@ def test_sync_get_decodes_a_top_level_array_with_a_type_adapter(
 async def test_an_invalid_header_raises_value_error_before_anything_is_sent(
     client: HTTPClient, server_key: str, headers: dict[str, str]
 ) -> None:
-    with pytest.raises(ValueError, match="header") as exc_info:
+    with pytest.raises(ValueError, match="header"):
         await client.get("status-then-ok", params={"key": server_key}, headers=headers)
     hits = (await client.get("hits", params={"key": server_key}, into=dict)).data
 
-    assert not type(exc_info.value).__module__.startswith("pyreqwest")
     assert hits == {"hits": 0}
 
 
@@ -349,9 +348,8 @@ async def test_an_invalid_header_raises_value_error_before_anything_is_sent(
 def test_sync_an_invalid_header_raises_value_error_before_anything_is_sent(
     sync_client: SyncHTTPClient, server_key: str, headers: dict[str, str]
 ) -> None:
-    with pytest.raises(ValueError, match="header") as exc_info:
+    with pytest.raises(ValueError, match="header"):
         sync_client.get("status-then-ok", params={"key": server_key}, headers=headers)
     hits = sync_client.get("hits", params={"key": server_key}, into=dict).data
 
-    assert not type(exc_info.value).__module__.startswith("pyreqwest")
     assert hits == {"hits": 0}

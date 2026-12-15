@@ -174,7 +174,7 @@ def test_sync_client_used_before_it_is_opened_raises_a_clear_error(base_url: str
 
 
 async def test_client_can_be_opened_again_after_it_closes(base_url: str) -> None:
-    # Each entry builds a fresh pyreqwest client from the stored settings.
+    # Each entry opens the client afresh from the stored settings.
     client = HTTPClient(base_url=base_url)
     async with client:
         first = (await client.get("items/7", into=dict)).data
@@ -224,7 +224,7 @@ def test_one_client_works_across_separate_event_loops(base_url: str) -> None:
 async def test_a_request_in_flight_when_the_client_closes_raises_runtime_error(
     base_url: str,
 ) -> None:
-    # pyreqwest's own ClientClosedError for the in-flight request is translated, not leaked.
+    # The in-flight request's own failure is translated, not leaked.
     client = HTTPClient(base_url=base_url)
     await client.__aenter__()
     request = asyncio.create_task(client.get("slow", params={"seconds": 0.5}))
@@ -419,13 +419,6 @@ async def test_http2_falls_back_to_http1_against_an_http1_only_server(base_url: 
     assert result == {"id": 7, "name": "item-7"}
 
 
-def test_sync_http2_falls_back_to_http1_against_an_http1_only_server(base_url: str) -> None:
-    with SyncHTTPClient(base_url=base_url, http2=True) as client:
-        result = client.get("items/7", into=dict).data
-
-    assert result == {"id": 7, "name": "item-7"}
-
-
 async def test_the_default_user_agent_names_lothc_and_its_version(base_url: str) -> None:
     async with HTTPClient(base_url=base_url) as client:
         result = (await client.get("echo-headers", into=dict)).data
@@ -567,11 +560,9 @@ def _open_and_close_sync(client: SyncHTTPClient) -> None:
 async def test_unusable_settings_raise_value_error_by_the_time_the_client_opens(
     settings: dict[str, Any],
 ) -> None:
-    # Construction or entry, whichever notices first; never a pyreqwest exception type.
-    with pytest.raises(ValueError, match=r".+") as exc_info:
+    # Construction or entry, whichever notices first.
+    with pytest.raises(ValueError, match=r".+"):
         await _open_and_close(HTTPClient(**settings))
-
-    assert not type(exc_info.value).__module__.startswith("pyreqwest")
 
 
 @pytest.mark.parametrize(
@@ -612,10 +603,8 @@ async def test_unusable_settings_raise_value_error_by_the_time_the_client_opens(
 def test_sync_unusable_settings_raise_value_error_by_the_time_the_client_opens(
     settings: dict[str, Any],
 ) -> None:
-    with pytest.raises(ValueError, match=r".+") as exc_info:
+    with pytest.raises(ValueError, match=r".+"):
         _open_and_close_sync(SyncHTTPClient(**settings))
-
-    assert not type(exc_info.value).__module__.startswith("pyreqwest")
 
 
 @pytest.mark.parametrize("timeout", [float("inf"), 1e20], ids=["infinite", "huge"])
@@ -650,8 +639,8 @@ def test_sync_a_connection_duration_too_large_to_represent_raises_overflow_error
         _open_and_close_sync(SyncHTTPClient(**settings))
 
 
-# pyreqwest's `BuilderError` from building the client is re-raised as a plain `ValueError` with
-# its message and causes in one line, chained to the original.
+# A client that can't be built raises a plain `ValueError` with the builder's message and causes
+# in one line, chained to the original.
 @pytest.mark.parametrize(
     ("settings", "message"),
     [
@@ -660,7 +649,7 @@ def test_sync_a_connection_duration_too_large_to_represent_raises_overflow_error
     ],
     ids=["max_tls_version", "user_agent"],
 )
-async def test_a_client_build_error_is_a_plain_value_error_with_pyreqwests_message(
+async def test_a_client_build_error_is_a_plain_value_error_with_the_builders_message(
     settings: dict[str, Any], message: str
 ) -> None:
     with pytest.raises(ValueError, match="builder error") as exc_info:
@@ -679,7 +668,7 @@ async def test_a_client_build_error_is_a_plain_value_error_with_pyreqwests_messa
     ],
     ids=["max_tls_version", "user_agent"],
 )
-def test_sync_a_client_build_error_is_a_plain_value_error_with_pyreqwests_message(
+def test_sync_a_client_build_error_is_a_plain_value_error_with_the_builders_message(
     settings: dict[str, Any], message: str
 ) -> None:
     with pytest.raises(ValueError, match="builder error") as exc_info:

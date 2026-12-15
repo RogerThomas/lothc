@@ -541,9 +541,8 @@ def test_sync_a_hooked_request_with_a_streamed_part_shows_the_hook_its_status(
     assert recorder.statuses == [200]
 
 
-# A mock answers before the transport sends the body (as pyreqwest's mock middleware does), so a
-# streamed part is never pulled, and the mock sees no `Content-Length` and no body, as for any
-# `form=` body.
+# A mock answers before the transport sends the body, so a streamed part is never pulled, and the
+# mock sees no `Content-Length` and no body, as for any `form=` body.
 async def test_a_mock_answers_a_streamed_part_without_pulling_it(
     client: HTTPClient, lothc_mocker: LOTHCMocker
 ) -> None:

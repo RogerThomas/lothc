@@ -13,8 +13,8 @@ pyo3::create_exception!(
     pyo3::exceptions::PyValueError,
     "Settings a client can't be built with, raised where reqwest's `build()` raises its builder \
      error (a TLS version range rustls can't satisfy, a `user_agent` that isn't a header value), \
-     with reqwest's message. The transport re-raises it as a plain `ValueError`, as the pyreqwest \
-     one does pyreqwest's `BuilderError`."
+     with reqwest's message. The transport re-raises it as a plain `ValueError`, chained to this \
+     one."
 );
 
 pub(crate) enum Failure {

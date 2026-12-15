@@ -18,7 +18,7 @@ jobs:
     # ci.yml's Codecov upload reads CODECOV_TOKEN, which a called workflow doesn't get otherwise.
     secrets: inherit
 
-  # Every platform's wheels (PGO-optimised where the native transport runs) and the sdist, each
+  # Every platform's wheels (PGO-optimised) and the sdist, each
   # already installed into a clean environment on its own platform and smoke-tested there.
   wheels:
     if: startsWith(github.ref, 'refs/tags/')

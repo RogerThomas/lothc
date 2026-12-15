@@ -38,7 +38,8 @@ Without `user_agent`, requests identify as `python-lothc/<version>`.
 
 `http2=True` negotiates HTTP/2 during the TLS handshake (ALPN) and falls back to HTTP/1.1 when
 the server doesn't offer it, so it's safe to turn on for a mixed set of servers. A plain `http://`
-connection stays on HTTP/1.1.
+connection stays on HTTP/1.1. HTTP/2 is `HTTPClient`'s only: `SyncHTTPClient(http2=True)` raises
+`ValueError`.
 
 ## TLS & mTLS
 
@@ -118,23 +119,11 @@ async with HTTPClient(
   bounds one connection attempt. Either firing reconnects like any dropped connection (see
   [SSE](sse.md#reconnecting-max_reconnects-reconnect_delay-reconnect_on_close)).
 
-## Native transport
+## Transport
 
-```python
-async with HTTPClient(base_url="https://api.example.com/", native="off") as client:
-    ...
-```
+lothc sends every request through its own Rust transport, on Linux, macOS and Windows: about 2x
+pyreqwest's throughput on `get(into=Struct)`; see [Benchmarks](benchmarks.md).
 
-A client uses lothc's own native transport by default, about 2x faster on `get(into=Struct)` on
-Linux and macOS; see [Benchmarks](benchmarks.md). `native=` picks the transport:
-
-- `"auto"` (the default): native, except with `http2=True`, which it doesn't support yet and
-  which uses pyreqwest instead.
-- `"off"`: always pyreqwest.
-- `"on"`: always native; with `http2=True`, constructing the client raises `NotImplementedError`.
-
-On Windows, the native transport needs asyncio's `ProactorEventLoop` (the default) or an event
-loop with `add_reader`. On any other loop, entering an `HTTPClient` raises `NotImplementedError`:
-pass `native="off"` there.
-
-`lothc.testing`'s mocker intercepts requests on either transport, the same way.
+`HTTPClient` runs on the event loop that opened it, which needs `add_reader` (asyncio's default
+loops and uvloop have it) or, on Windows, to be asyncio's `ProactorEventLoop` (the default). On
+any other loop, entering an `HTTPClient` raises `NotImplementedError`.

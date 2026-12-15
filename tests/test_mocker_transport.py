@@ -1,20 +1,25 @@
 """What `lothc_mocker` sees of a request and does with a mocked response, which depends on where
-it sits in the transport: as pyreqwest's mocker sees one, on either transport (each test runs on
-the native one too, under `task test-native`). A mock answers a request as the client built it,
-before the transport's sending adds anything or follows, retries, decompresses or times anything
-out; lothc's own retries and re-authentication sit above it, so they go through the mocks again.
+it sits in the transport. A mock answers a request as the client built it, before the transport's
+sending adds anything or follows, retries, decompresses or times anything out; lothc's own retries
+and re-authentication sit above it, so they go through the mocks again.
 """
 
 import asyncio
 import gzip
 import re
 import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
+from msgspec import Struct
+from pydantic import BaseModel, Field
 
-from lothc import HTTPClient, HTTPResponseError, HTTPTransportError, SyncHTTPClient
+from lothc import HTTPClient, HTTPResponseError, HTTPTransportError, RequestInfo, SyncHTTPClient
 from lothc.testing import LOTHCMocker, MockRequest, MockResponse
 
 # reqwest's boundary: four random 64-bit numbers, 16 hex digits each.
@@ -615,3 +620,747 @@ def test_sync_a_client_opened_inside_the_test_is_mocked(
         response = client.get("items")
 
     assert response.data == b"mocked"
+
+
+# --- Every request shape, as a mock sees it ------------------------------------------------------
+# What the mock was handed (method, path, query, every header in order, body), with the response's
+# `RequestInfo` where the verb returns one. A port is written `<port>`, and a multipart boundary
+# `<boundary>`.
+
+
+class _ItemStruct(Struct):
+    item_id: int
+
+
+class _AliasedModel(BaseModel):
+    item_id: int = Field(alias="itemId")
+
+
+class _QueryModel(BaseModel):
+    page: int
+    tag: str | None = None
+
+
+@dataclass(slots=True)
+class _Snapshot:
+    method: str
+    path: str
+    query_string: str
+    headers: list[tuple[str, str]]
+    body: bytes | None
+    request: RequestInfo | None
+
+
+@dataclass(slots=True)
+class _MockedCase:
+    id: str
+    verb: str = "get"
+    # `{base_url}` and `{origin}` (`//host:port/`) are filled in from the test server's URL.
+    path: str = "items"
+    call: dict[str, Any] = field(default_factory=dict[str, Any])
+    client: dict[str, Any] = field(default_factory=dict[str, Any])
+    base_suffix: str = ""
+    expected: _Snapshot = field(kw_only=True)
+
+
+def _mocked_cases() -> list[_MockedCase]:
+    form_file = {"field": "v", "bytes": b"\x00b", "file": "{file}", "list": ["a", 1]}
+    return [
+        _MockedCase(
+            "plain-get",
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="",
+                headers=[],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "params-and-headers",
+            call={
+                "params": {"a": "x y", "b": [1, 2], "c": True, "d": 1.5, "e": "ü&=*~", "f": 2**70},
+                "headers": {"X-Custom": "value", "x-custom": "again"},
+            },
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="a=x+y&b=1&b=2&c=true&d=1.5&e=%C3%BC%26%3D*%7E&f=1180591620717411303424",
+                headers=[("x-custom", "value")],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/items?a=x+y&b=1&b=2&c=true&d=1.5&e=%C3%BC%26%3D*%7E&f=1180591620717411303424",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "params-onto-an-existing-query",
+            path="items?q=1#fragment",
+            call={"params": {"z": 2}},
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="q=1&z=2",
+                headers=[],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/items?q=1&z=2#fragment",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "empty-params",
+            path="items?",
+            call={"params": {}},
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="",
+                headers=[],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "model-params",
+            call={"params": _QueryModel(page=2, tag="t")},
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="page=2&tag=t",
+                headers=[],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/items?page=2&tag=t",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "bearer-token",
+            client={"bearer_token": "token"},
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="",
+                headers=[("authorization", "Bearer token")],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "skip-auth",
+            client={"bearer_token": "token"},
+            call={"skip_auth": True},
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="",
+                headers=[],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "basic-auth",
+            client={"basic_auth": ("user", "pa:ss")},
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="",
+                headers=[("authorization", "Basic dXNlcjpwYTpzcw==")],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "basic-auth-without-password",
+            client={"basic_auth": ("user", None)},
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="",
+                headers=[("authorization", "Basic dXNlcjo=")],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "authorization-header-overrides-auth",
+            client={"bearer_token": "token"},
+            call={"headers": {"X-First": "1", "Authorization": "authorization"}},
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="",
+                headers=[("authorization", "authorization"), ("x-first", "1")],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "userinfo-in-the-url",
+            path="{base_url}items".replace("http://", "http://u:p@"),
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="",
+                headers=[],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "default-headers",
+            client={
+                "default_headers": {"X-Default": "default", "Accept": "a", "Authorization": "d"},
+                "bearer_token": "token",
+                "user_agent": "user-agent",
+            },
+            call={"headers": {"x-default": "override"}},
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="",
+                headers=[
+                    ("accept", "a"),
+                    ("authorization", "Bearer token"),
+                    ("x-default", "override"),
+                ],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "json-dict",
+            verb="post",
+            call={"json": {"b": {"d": 1, "c": 2}, "a": [1e20, None]}},
+            expected=_Snapshot(
+                method="POST",
+                path="/items",
+                query_string="",
+                headers=[("content-type", "application/json")],
+                body=b'{"a":[1e+20,null],"b":{"c":2,"d":1}}',
+                request=RequestInfo(
+                    method="POST",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "json-list",
+            verb="put",
+            call={"json": [1, "ü", chr(0x2028)]},
+            expected=_Snapshot(
+                method="PUT",
+                path="/items",
+                query_string="",
+                headers=[("content-type", "application/json")],
+                body=b'[1,"\xc3\xbc","\xe2\x80\xa8"]',
+                request=RequestInfo(
+                    method="PUT",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "json-struct",
+            verb="post",
+            call={"json": _ItemStruct(item_id=1)},
+            expected=_Snapshot(
+                method="POST",
+                path="/items",
+                query_string="",
+                headers=[("content-type", "application/json")],
+                body=b'{"item_id":1}',
+                request=RequestInfo(
+                    method="POST",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "json-model-by-alias",
+            verb="patch",
+            call={"json": _AliasedModel(itemId=1)},
+            expected=_Snapshot(
+                method="PATCH",
+                path="/items",
+                query_string="",
+                headers=[("content-type", "application/json")],
+                body=b'{"itemId":1}',
+                request=RequestInfo(
+                    method="PATCH",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "json-replaces-a-content-type",
+            verb="post",
+            client={"default_headers": {"Content-Type": "default", "X-Default": "0"}},
+            call={"json": {"a": 1}, "headers": {"X-1": "1", "Content-Type": "text/plain"}},
+            expected=_Snapshot(
+                method="POST",
+                path="/items",
+                query_string="",
+                headers=[("x-default", "0"), ("x-1", "1"), ("content-type", "application/json")],
+                body=b'{"a":1}',
+                request=RequestInfo(
+                    method="POST",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "data-form",
+            verb="post",
+            client={"default_headers": {"Content-Type": "default"}},
+            call={"data": {"a": "x y", "b": [1, 2]}, "headers": {"X-1": "1"}},
+            expected=_Snapshot(
+                method="POST",
+                path="/items",
+                query_string="",
+                headers=[("content-type", "default"), ("x-1", "1")],
+                body=None,
+                request=RequestInfo(
+                    method="POST",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "data-empty",
+            verb="post",
+            call={"data": {}},
+            expected=_Snapshot(
+                method="POST",
+                path="/items",
+                query_string="",
+                headers=[("content-type", "application/x-www-form-urlencoded")],
+                body=None,
+                request=RequestInfo(
+                    method="POST",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "multipart-form",
+            verb="post",
+            call={"form": form_file},
+            expected=_Snapshot(
+                method="POST",
+                path="/items",
+                query_string="",
+                headers=[
+                    ("content-type", "multipart/form-data; boundary=<boundary>"),
+                    ("content-length", "646"),
+                ],
+                body=None,
+                request=RequestInfo(
+                    method="POST",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "multipart-empty",
+            verb="post",
+            call={"form": {}},
+            expected=_Snapshot(
+                method="POST",
+                path="/items",
+                query_string="",
+                headers=[
+                    ("content-type", "multipart/form-data; boundary=<boundary>"),
+                    ("content-length", "0"),
+                ],
+                body=None,
+                request=RequestInfo(
+                    method="POST",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "content-text",
+            verb="post",
+            call={"content": "héllo"},
+            expected=_Snapshot(
+                method="POST",
+                path="/items",
+                query_string="",
+                headers=[],
+                body=b"h\xc3\xa9llo",
+                request=RequestInfo(
+                    method="POST",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "content-empty",
+            verb="delete",
+            call={"content": b""},
+            expected=_Snapshot(
+                method="DELETE",
+                path="/items",
+                query_string="",
+                headers=[],
+                body=b"",
+                request=RequestInfo(
+                    method="DELETE",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "post-without-a-body",
+            verb="post",
+            expected=_Snapshot(
+                method="POST",
+                path="/items",
+                query_string="",
+                headers=[],
+                body=None,
+                request=RequestInfo(
+                    method="POST",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "head",
+            verb="head",
+            expected=_Snapshot(
+                method="HEAD",
+                path="/items",
+                query_string="",
+                headers=[],
+                body=None,
+                request=RequestInfo(
+                    method="HEAD",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "options",
+            verb="options",
+            expected=_Snapshot(
+                method="OPTIONS",
+                path="/items",
+                query_string="",
+                headers=[],
+                body=None,
+                request=RequestInfo(
+                    method="OPTIONS",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "base-path-prefix-kept",
+            path="items/7",
+            base_suffix="prefix/",
+            expected=_Snapshot(
+                method="GET",
+                path="/prefix/items/7",
+                query_string="",
+                headers=[],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/prefix/items/7",
+                    path="/prefix/items/7",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "leading-slash-drops-the-base-path",
+            path="/items",
+            base_suffix="prefix/",
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="",
+                headers=[],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "protocol-relative-url",
+            path="{origin}items",
+            base_suffix="prefix/",
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="",
+                headers=[],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/items",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "percent-encoding-and-dot-segments",
+            path="/échø/../x%20y/./z",
+            expected=_Snapshot(
+                method="GET",
+                path="/x%20y/z",
+                query_string="",
+                headers=[],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/x%20y/z",
+                    path="/x%20y/z",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "download",
+            verb="download",
+            call={"params": {"a": 1}, "headers": {"X-1": "1"}},
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="a=1",
+                headers=[("x-1", "1")],
+                body=None,
+                request=RequestInfo(
+                    method="GET",
+                    url="http://127.0.0.1:<port>/items?a=1",
+                    path="/items",
+                    host="127.0.0.1",
+                ),
+            ),
+        ),
+        _MockedCase(
+            "stream-get",
+            verb="stream_get",
+            client={"bearer_token": "token"},
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="",
+                headers=[("authorization", "Bearer token")],
+                body=None,
+                request=None,
+            ),
+        ),
+        _MockedCase(
+            "stream-post-json",
+            verb="stream_post",
+            call={"json": {"b": 1, "a": 2}},
+            expected=_Snapshot(
+                method="POST",
+                path="/items",
+                query_string="",
+                headers=[("content-type", "application/json")],
+                body=b'{"a":2,"b":1}',
+                request=None,
+            ),
+        ),
+        _MockedCase(
+            "sse",
+            verb="sse",
+            call={"headers": {"Last-Event-ID": "own", "X-1": "1"}},
+            expected=_Snapshot(
+                method="GET",
+                path="/items",
+                query_string="",
+                headers=[("accept", "text/event-stream"), ("last-event-id", "own"), ("x-1", "1")],
+                body=None,
+                request=None,
+            ),
+        ),
+    ]
+
+
+def _mocked_path(case: _MockedCase, base_url: str) -> str:
+    return case.path.format(base_url=base_url, origin=base_url.removeprefix("http:"))
+
+
+def _mocked_call(case: _MockedCase, tmp_path: Path) -> dict[str, Any]:
+    call = dict(case.call)
+    if "form" in call:
+        (tmp_path / "f.txt").write_bytes(b"file")
+        call["form"] = {
+            name: tmp_path / "f.txt" if value == "{file}" else value
+            for name, value in call["form"].items()
+        }
+    if case.verb == "sse":
+        call["max_reconnects"] = 0
+    return call
+
+
+def _snapshot(seen: MockRequest, request: RequestInfo | None, base_url: str) -> _Snapshot:
+    boundary = r"\b[0-9a-f]{16}(?:-[0-9a-f]{16}){3}\b"
+    headers = [
+        (name, re.sub(boundary, "<boundary>", value)) for name, value in seen.headers.items()
+    ]
+    if request is not None:
+        port = f":{urlsplit(base_url).port}"
+        request = RequestInfo(
+            request.method, request.url.replace(port, ":<port>"), request.path, request.host
+        )
+    return _Snapshot(seen.method, seen.path, seen.query_string, headers, seen.body, request)
+
+
+async def _drained(results: AsyncIterator[Any]) -> None:
+    async for _ in results:
+        pass
+
+
+async def _async_mocked(
+    client: HTTPClient, case: _MockedCase, path: str, call: dict[str, Any]
+) -> RequestInfo | None:
+    async with client:
+        send: Callable[..., Any] = getattr(client, case.verb)
+        if case.verb in {"stream_get", "stream_post", "sse"}:
+            await _drained(send(path, **call))
+            return None
+        returned: Awaitable[Any] = send(path, raise_for_status=False, **call)
+        return (await returned).request
+
+
+def _sync_mocked(
+    client: SyncHTTPClient, case: _MockedCase, path: str, call: dict[str, Any]
+) -> RequestInfo | None:
+    with client:
+        send: Callable[..., Any] = getattr(client, case.verb)
+        if case.verb in {"stream_get", "stream_post", "sse"}:
+            results: Iterator[Any] = send(path, **call)
+            for _ in results:
+                pass
+            return None
+        return send(path, raise_for_status=False, **call).request
+
+
+@pytest.fixture(name="answer_everything")
+def _answer_everything(lothc_mocker: LOTHCMocker) -> LOTHCMocker:
+    """One mock for every request (an event stream, so `sse()` reads it too)."""
+    lothc_mocker.mock().with_headers({"content-type": "text/event-stream"})
+    return lothc_mocker
+
+
+@pytest.mark.parametrize("case", _mocked_cases(), ids=lambda case: case.id)
+async def test_mocked_request_is_seen_as_pinned(
+    base_url: str, answer_everything: LOTHCMocker, case: _MockedCase, tmp_path: Path
+) -> None:
+    client = HTTPClient(base_url=base_url + case.base_suffix, **case.client)
+    path, call = _mocked_path(case, base_url), _mocked_call(case, tmp_path)
+
+    request = await _async_mocked(client, case, path, call)
+
+    seen = answer_everything.get_requests()[0]
+    assert _snapshot(seen, request, base_url) == case.expected
+
+
+@pytest.mark.parametrize("case", _mocked_cases(), ids=lambda case: case.id)
+def test_sync_mocked_request_is_seen_as_pinned(
+    base_url: str, answer_everything: LOTHCMocker, case: _MockedCase, tmp_path: Path
+) -> None:
+    client = SyncHTTPClient(base_url=base_url + case.base_suffix, **case.client)
+    path, call = _mocked_path(case, base_url), _mocked_call(case, tmp_path)
+
+    request = _sync_mocked(client, case, path, call)
+
+    seen = answer_everything.get_requests()[0]
+    assert _snapshot(seen, request, base_url) == case.expected

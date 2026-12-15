@@ -601,8 +601,8 @@ class TestAppHandler(BaseHTTPRequestHandler):
 
     def _handle_truncated_content_length(self) -> None:
         # Promises 100 bytes, sends 8, then closes. Unlike `_handle_truncated` (chunked), this is
-        # what a server or pod dying mid-response usually looks like, and pyreqwest reports it
-        # through a different exception (`DecodeError`), so it needs its own route to be tested.
+        # what a server or pod dying mid-response usually looks like, and a client can report it
+        # through a different path, so it needs its own route to be tested.
         self.close_connection = True
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -848,8 +848,8 @@ class TestAppHandler(BaseHTTPRequestHandler):
 
     def _handle_corrupt_gzip(self, query: str) -> None:
         # A complete response whose body can never be decompressed, however often it's fetched.
-        # At least gzip's 10-byte header: a shorter body ends the decoder early, which pyreqwest
-        # reports as a connection error rather than a decode one.
+        # At least gzip's 10-byte header: a shorter body ends the decoder early, which reads as
+        # a connection error rather than a decode one.
         self._bump_counter(parse_qs(query)["key"][0])
         body = b"this-is-not-gzip"
         self.send_response(200)

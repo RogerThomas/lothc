@@ -1,19 +1,15 @@
 # lothc — agent reference
 
-Typed HTTP client on pyreqwest. `HTTPClient` (async) / `SyncHTTPClient` (sync) — identical API,
-mirror methods 1:1 (drop `await`, `async with` → `with`, async iterators → sync iterators).
+Typed HTTP client on its own Rust transport (`lothc._native`), on Linux, macOS and Windows.
+`HTTPClient` (async) / `SyncHTTPClient` (sync) — identical API, mirror methods 1:1 (drop `await`,
+`async with` → `with`, async iterators → sync iterators).
 
-## Design rule: never expose pyreqwest internals
+## Design rule: every public type is lothc's own
 
-lothc's public API (including `lothc.testing`) must never require a caller to import from
-`pyreqwest` directly, or hand them a pyreqwest type to construct or receive. pyreqwest is an
-implementation detail; every user-facing type is lothc's own (`Data`, `Params`, `Headers`,
-`CaseInsensitiveDict`, `TlsVersion`, `MockResponse`, `MockRequest`, ...). Enforced by
-`tests/test_public_api.py`, which walks every exported signature, overload and type alias in
-`lothc` and `lothc.testing` and fails on any pyreqwest type. History: the clients used to be opened
-via a `build()` classmethod, which left their public constructor taking a pyreqwest `Client`; in
-`lothc.testing`, `MockResponse`/`MockRequest` replaced pyreqwest's `ResponseBuilder`/`Request`
-(a re-export was rejected as insufficient: the class itself would still be pyreqwest's).
+lothc's public API (including `lothc.testing`) never hands a caller a `lothc._native` type to
+construct or receive: every user-facing type is lothc's own (`Data`, `Params`, `Headers`,
+`CaseInsensitiveDict`, `TlsVersion`, `MockResponse`, `MockRequest`, ...), and nothing has a
+builder pattern.
 
 ## Construct and open
 
@@ -45,7 +41,7 @@ async with HTTPClient(
     max_tls_version=None,
     danger_accept_invalid_certs=False,
     https_only=False,
-    http2=False,  # negotiate HTTP/2 via TLS ALPN, falling back to HTTP/1.1
+    http2=False,  # HTTPClient only: HTTP/2 via TLS ALPN, else HTTP/1.1; SyncHTTPClient raises
     resolve=None,  # {hostname: ip}: skip DNS for these hosts (the URL's port still applies)
     local_address=None,  # source IP to connect from
     tcp_keepalive=None,  # seconds; TCP keepalive probes on idle connections
@@ -58,7 +54,7 @@ async with HTTPClient(
 ```
 
 The constructor only validates and stores settings (conflicting auth, or `no_proxy` without `proxy`, raises `ValueError` here);
-entering builds and opens the pyreqwest client. A client can be entered again after it exits (a
+entering opens the connection pool. A client can be entered again after it exits (a
 module-level client works across separate `asyncio.run()` calls); entering an already-open one, or
 using one that isn't open, raises `RuntimeError`. `bearer_auth` is `Callable[[], Awaitable[str]]`
 (sync client: `Callable[[], str]`), resolved fresh per request.
@@ -145,7 +141,7 @@ Every body verb returns a `Response[TData]`: `.data` (the body decoded as `into`
 - `stream_post(path, *, ..., json=None, data=None, form=None, content=None, into=None, ...) -> Generator[bytes | TLine]`
   (async: `AsyncGenerator`). Generators so a caller can `close()`/`aclose()` one it stops reading early.
 - `download(path, dest=None, *, params=None, headers=None, raise_for_status=None) -> bytes | None` —
-  large bodies: no `dest` returns `bytes` (~2/3 the peak memory of `get()`), `dest` (`str` or
+  large bodies: no `dest` returns `bytes` (one pre-grown buffer), `dest` (`str` or
   path-like) streams to a file (O(chunk size) memory), written to a hidden sibling and renamed on
   success, so a failed download never leaves a truncated file or clobbers an existing one
 
@@ -212,16 +208,16 @@ error, delay, method, elapsed)` (`error`: the `HTTPResponseError`/`raises=` clas
 ## Testing (`lothc[testing]`, `lothc/testing.py`)
 
 `lothc_mocker: LOTHCMocker` pytest fixture (auto-registered `pytest11` entry point — no
-`conftest.py` wiring, works identically for `HTTPClient`/`SyncHTTPClient`). Thin adapter over
-pyreqwest's own `client_mocker` plugin — see the design rule above: no pyreqwest type is ever part
-of this fixture's public surface, not even re-exported.
+`conftest.py` wiring, works identically for `HTTPClient`/`SyncHTTPClient`). Each request goes
+through the transport's own request code and is answered from the mocks instead of the network,
+so a mock sees exactly what would be sent.
 
 - `add_get_response`/`add_post_response`/`add_put_response`/`add_patch_response`/
   `add_delete_response`/`add_head_response(*, path=None, url=None, params=None, data=b"",
   headers=None, status=200) -> LOTHCMock` — `params`/`data`/`headers` are lothc's own
   `Params`/`Data`/`Headers` types, encoded exactly the way a real request would be (a model in
   `data=` encodes by alias, as a real `json=` does). `params=`'s match values come from
-  pyreqwest's own real encoder, so a `bool` becomes lowercase `true`/`false` and an invalid value
+  the transport's own query encoder, so a `bool` becomes lowercase `true`/`false` and an invalid value
   (e.g. `None`) raises the same `ValueError` a real request would. `params=` narrows by exact
   query-param match — a `list[...]`/`tuple[...]` value narrows on the full, order-sensitive list of
   values for that key; no `data=` on `add_head_response`. `url=` is `str | re.Pattern[str]` only.
@@ -237,9 +233,9 @@ of this fixture's public surface, not even re-exported.
 - `MockRequest` (slotted, **not** frozen — its mutable `headers` field means `frozen=True`
   couldn't deliver real immutability anyway): `.method`/`.path`/`.query_string`/`.query`/
   `.headers` (a `CaseInsensitiveDict`, like `Response.headers`: case-insensitive, `get_all` for a
-  repeated header)/`.body` (`bytes | None`). Never pyreqwest's `Request`.
+  repeated header)/`.body` (`bytes | None`).
 - `LOTHCMocker.strict(enabled=True)` raises `AssertionError` on an unmatched request — this is the
-  fixture's *default* (pyreqwest's own `client_mocker` defaults to silent passthrough). Opt out
+  fixture's *default*. Opt out
   per-test with `@pytest.mark.lothc_mocker(strict=False)` or call `.strict(enabled=False)`
   mid-test. `.clear()`, `.get_requests() -> list[MockRequest]`, `.get_call_count()`,
   `.reset_requests()`.
