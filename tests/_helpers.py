@@ -26,14 +26,8 @@ def _icacls(path: Path, *arguments: str) -> None:
 def native_by_default() -> bool:
     """Whether a client built without `native=` gets the native transport in this run:
     `LOTHC_TRANSPORT` (`task test-native`/`task test-pyreqwest`) if set, else what `"auto"`
-    picks, native everywhere but Windows."""
-    match os.environ.get("LOTHC_TRANSPORT"):
-        case "native":
-            return True
-        case "pyreqwest":
-            return False
-        case _:
-            return sys.platform != "win32"
+    picks, native."""
+    return os.environ.get("LOTHC_TRANSPORT") != "pyreqwest"
 
 
 def echoed_headers(result: dict[str, Any]) -> dict[str, str]:

@@ -1,8 +1,7 @@
 #!yeet
 """Checks an installed lothc wheel in an environment without its optional extras (pydantic,
 msgspec): `lothc` and `lothc.testing` import from the wheel, not a checkout, and a real request
-goes through the native transport, async and sync. On Windows, where the native transport
-doesn't run, `native="on"` must refuse instead.
+goes through the native transport, async and sync.
 
 `lothc.testing` is a pytest plugin, so the environment needs pytest.
 """
@@ -66,22 +65,9 @@ def _sync_request(base_url: str) -> None:
         _check_item(client.get("items/1", into=dict).data)
 
 
-def _check_native_refused() -> None:
-    for client_type in (HTTPClient, SyncHTTPClient):
-        try:
-            client_type(native="on")
-        except NotImplementedError:
-            continue
-        raise RuntimeError(f"{client_type.__name__}(native='on') didn't refuse")
-
-
 async def main() -> None:
     print(f"lothc {importlib.metadata.version('lothc')} on Python {sys.version}")
     _check_installed()
-    if sys.platform == "win32":
-        _check_native_refused()
-        print("native='on' refused, as on every Windows install")
-        return
     module = _test_server_module()
     make_server = cast(Callable[[], ThreadingHTTPServer], module.make_server)
     serve_in_background = cast(

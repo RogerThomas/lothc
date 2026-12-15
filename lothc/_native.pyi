@@ -21,6 +21,7 @@ from ._errors import (
     RequestInfo,
 )
 from ._headers import CaseInsensitiveDict
+from ._native_windows import _WindowsLoop
 from ._raises import _RaisesTable
 from ._response import Response
 
@@ -227,11 +228,13 @@ class Pool:
         no_proxy: str | None,
         glue: _Glue,
         connect: ConnectOptions,
-        event_loop: asyncio.AbstractEventLoop,
+        event_loop: asyncio.AbstractEventLoop | _WindowsLoop,
         spawn_connect: Callable[[int, str, int, str | None, list[str] | None], object],
         close_conn: Callable[[int], object],
     ) -> None:
-        """`spawn_connect(conn, host, port, resolve, addresses)` asks Python to connect a
+        """`event_loop` is the running loop, or on Windows a `_WindowsLoop` over it, whose
+        `add_writer` also takes the bytes to send.
+        `spawn_connect(conn, host, port, resolve, addresses)` asks Python to connect a
         socket for connection `conn` (to the origin or its proxy), at `addresses` (`resolve=`'s
         for `host`) if given, resolving `resolve` first if it isn't `None` (a SOCKS proxy's
         target), then `connected` or `connect_failed`; `close_conn(conn)` to unregister and close

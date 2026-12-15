@@ -14,17 +14,12 @@ for every test here, and set again by the ones about it, so each runs the same u
 import asyncio
 import sys
 from collections.abc import AsyncGenerator, Generator
+from hashlib import sha256
 from typing import Any
 
 import pytest
 
 from lothc import HTTPClient, HTTPConnectionError, HTTPTimeoutError, SyncHTTPClient
-
-# The native transport is POSIX only: on Windows `native="on"` raises and `"auto"` picks
-# pyreqwest, which the tests below that fake the platform check everywhere.
-_native_only = pytest.mark.skipif(
-    sys.platform == "win32", reason="the native transport is POSIX only"
-)
 
 
 @pytest.fixture(name="no_transport_override", autouse=True)
@@ -86,7 +81,6 @@ def _sync_connection_error(selection: dict[str, Any]) -> str:
     return str(caught.value)
 
 
-@_native_only
 @pytest.mark.parametrize(
     ("selection", "native"), _http2_selections(), ids=["native-on", "default", "auto", "native-off"]
 )
@@ -98,13 +92,11 @@ async def test_http2_selects_the_native_transport_unless_native_is_off(
     assert error == await _connection_error({"native": native})
 
 
-@_native_only
 def test_sync_native_on_selects_the_native_transport() -> None:
     with pytest.raises(NotImplementedError, match="http2= is not supported by the native"):
         SyncHTTPClient(http2=True, native="on")
 
 
-@_native_only
 @pytest.mark.parametrize("selection", _native_by_default_selections(), ids=["default", "auto"])
 async def test_auto_or_the_default_selects_the_native_transport(selection: dict[str, Any]) -> None:
     error = await _connection_error(selection)
@@ -113,7 +105,6 @@ async def test_auto_or_the_default_selects_the_native_transport(selection: dict[
     assert error != await _connection_error({"native": "off"})
 
 
-@_native_only
 @pytest.mark.parametrize("selection", _native_by_default_selections(), ids=["default", "auto"])
 def test_sync_auto_or_the_default_selects_the_native_transport(selection: dict[str, Any]) -> None:
     error = _sync_connection_error(selection)
@@ -150,7 +141,6 @@ def test_sync_an_invalid_native_mode_is_rejected(native: object) -> None:
         SyncHTTPClient(**settings)
 
 
-@_native_only
 async def test_the_transport_override_wins_over_native_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -160,7 +150,6 @@ async def test_the_transport_override_wins_over_native_off(
     assert await _connection_error({"native": "off"}) == native
 
 
-@_native_only
 def test_sync_the_transport_override_wins_over_native_off(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -190,82 +179,41 @@ def test_sync_the_pyreqwest_override_wins_over_native_on(
     assert result.data == {"id": 7, "name": "item-7"}
 
 
-def _windows_native_selections() -> list[tuple[str, str | None]]:
-    """(the client's `native=`, `LOTHC_TRANSPORT`): the argument, then the override."""
-    return [("on", None), ("off", "native")]
+class _UnwatchingLoop(asyncio.SelectorEventLoop):
+    """An event loop that isn't asyncio's proactor and has no `add_reader` either."""
+
+    add_reader = asyncio.AbstractEventLoop.add_reader
 
 
-def _select_transport_env(monkeypatch: pytest.MonkeyPatch, transport: str | None) -> None:
-    if transport is not None:
-        monkeypatch.setenv("LOTHC_TRANSPORT", transport)
+async def _open_native_client() -> None:
+    async with HTTPClient(native="on"):
+        pass
 
 
-@pytest.mark.parametrize(
-    ("native", "transport"), _windows_native_selections(), ids=["native-on", "override"]
-)
-def test_native_transport_is_refused_on_windows(
-    native: str, transport: str | None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _select_transport_env(monkeypatch, transport)
-    monkeypatch.setattr(sys, "platform", "win32")
-    settings: dict[str, Any] = {"native": native}
-
-    with pytest.raises(NotImplementedError, match="not supported on Windows"):
-        HTTPClient(**settings)
+async def _echoed_body(base_url: str, content: str) -> str:
+    async with HTTPClient(base_url=base_url, native="on") as client:
+        result = await client.post("echo-body", content=content, into=dict)
+    return result.data["body"]
 
 
-@pytest.mark.parametrize(
-    ("native", "transport"), _windows_native_selections(), ids=["native-on", "override"]
-)
-def test_sync_native_transport_is_refused_on_windows(
-    native: str, transport: str | None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _select_transport_env(monkeypatch, transport)
-    monkeypatch.setattr(sys, "platform", "win32")
-    settings: dict[str, Any] = {"native": native}
-
-    with pytest.raises(NotImplementedError, match="not supported on Windows"):
-        SyncHTTPClient(**settings)
+@pytest.mark.skipif(sys.platform != "win32", reason="every POSIX event loop has add_reader")
+def test_native_transport_refuses_a_windows_loop_that_cannot_watch_a_socket() -> None:
+    with (
+        asyncio.Runner(loop_factory=_UnwatchingLoop) as runner,
+        pytest.raises(NotImplementedError, match="needs asyncio's ProactorEventLoop"),
+    ):
+        runner.run(_open_native_client())
 
 
-@pytest.mark.parametrize("selection", _native_by_default_selections(), ids=["default", "auto"])
-async def test_auto_or_the_default_selects_pyreqwest_on_windows(
-    selection: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(sys, "platform", "win32")
+def test_native_transport_runs_on_a_selector_loop(base_url: str) -> None:
+    # Windows' second stock loop; 4 MiB, so the socket's send buffer fills.
+    content = "0123456789abcdef" * 262_144
+    expected = sha256(content.encode()).hexdigest()
 
-    assert await _connection_error(selection) == await _connection_error({"native": "off"})
+    with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
+        echoed = runner.run(_echoed_body(base_url, content))
 
-
-@pytest.mark.parametrize("selection", _native_by_default_selections(), ids=["default", "auto"])
-def test_sync_auto_or_the_default_selects_pyreqwest_on_windows(
-    selection: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(sys, "platform", "win32")
-
-    assert _sync_connection_error(selection) == _sync_connection_error({"native": "off"})
-
-
-async def test_pyreqwest_still_works_on_windows(
-    base_url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(sys, "platform", "win32")
-
-    async with HTTPClient(base_url=base_url, native="off") as client:
-        result = await client.get("items/7", into=dict)
-
-    assert result.data == {"id": 7, "name": "item-7"}
-
-
-def test_sync_pyreqwest_still_works_on_windows(
-    base_url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(sys, "platform", "win32")
-
-    with SyncHTTPClient(base_url=base_url, native="off") as client:
-        result = client.get("items/7", into=dict)
-
-    assert result.data == {"id": 7, "name": "item-7"}
+    assert sha256(echoed.encode()).hexdigest() == expected
 
 
 def _unported_settings() -> list[tuple[str, Any]]:
@@ -274,7 +222,6 @@ def _unported_settings() -> list[tuple[str, Any]]:
     ]
 
 
-@_native_only
 @pytest.mark.parametrize(("setting", "value"), _unported_settings())
 def test_sync_native_transport_refuses_an_unported_setting(setting: str, value: object) -> None:
     settings: dict[str, Any] = {setting: value}
@@ -283,7 +230,6 @@ def test_sync_native_transport_refuses_an_unported_setting(setting: str, value: 
         SyncHTTPClient(native="on", **settings)
 
 
-@_native_only
 async def test_native_transport_pools_connections_per_origin(
     base_url: str, https_base_url: str, tls_ca_pem: bytes
 ) -> None:
@@ -299,7 +245,6 @@ async def test_native_transport_pools_connections_per_origin(
     ]
 
 
-@_native_only
 def test_sync_native_transport_pools_connections_per_origin(
     base_url: str, https_base_url: str, tls_ca_pem: bytes
 ) -> None:
@@ -315,7 +260,6 @@ def test_sync_native_transport_pools_connections_per_origin(
     ]
 
 
-@_native_only
 async def test_native_transport_keeps_working_after_a_cancelled_request(
     native_client: HTTPClient,
 ) -> None:
@@ -325,7 +269,6 @@ async def test_native_transport_keeps_working_after_a_cancelled_request(
     assert (await native_client.get("items/7", into=dict)).status == 200
 
 
-@_native_only
 async def test_native_transport_times_out_a_request_in_flight(native_client: HTTPClient) -> None:
     with pytest.raises(HTTPTimeoutError):
         await native_client.get("slow", params={"seconds": 5}, timeout=0.05)
@@ -333,7 +276,6 @@ async def test_native_transport_times_out_a_request_in_flight(native_client: HTT
     assert (await native_client.get("items/7", into=dict)).status == 200
 
 
-@_native_only
 def test_sync_native_transport_times_out_a_request_in_flight(
     sync_native_client: SyncHTTPClient,
 ) -> None:
