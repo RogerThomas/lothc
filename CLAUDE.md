@@ -122,9 +122,9 @@ or editing Python here.
 
 ## Transport (`rust/`)
 
-- **Why lothc has its own:** async `get(into=Struct)` runs at about 2x a reqwest binding's throughput. A
-  2026-10-04 reqwest binding gained only 5-12% because it kept tokio's cross-thread hop, so this
-  one has none.
+- **Why lothc has its own:** async `get(into=Struct)` runs at about 1.6x a reqwest binding's
+  throughput (2026-12-16). A 2026-10-04 reqwest binding gained only 5-12% because it kept tokio's
+  cross-thread hop, so this one has none.
 - **The design:** hyper 1.12's `client::conn::http1` over sockets the asyncio loop watches,
   polled by a single-thread executor on the loop thread, with futures created in Python. Sync
   drives the same futures on the calling thread in `poll(2)` with the GIL released; a sync
