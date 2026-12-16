@@ -14,6 +14,8 @@ services:
       context: ..
       dockerfile: benchmarks/Dockerfile
       target: runtime
+      args:
+        LOTHC_VERSION: "${LOTHC_VERSION:-}"
     cpuset: "${PERF_CPUSET:-2}"
     # httpx keeps 20 idle connections, so at concurrency 100 it opens new ones throughout and
     # its closed ports sit in TIME_WAIT; without reuse a 100,000-request run exhausts them.
