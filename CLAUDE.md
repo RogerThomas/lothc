@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 `lothc` ("Lord Of The Http Clients") is a typed HTTP client: `HTTPClient` (async) and
-`SyncHTTPClient` (sync), on lothc's own Rust transport (`native/`) on Linux, macOS and Windows,
+`SyncHTTPClient` (sync), on lothc's own Rust transport (`rust/`) on Linux, macOS and Windows,
 with pydantic and msgspec as optional extras (`lothc/_compat.py`) for decoding and encoding.
 lothc must work with neither, either or both installed.
 
@@ -30,9 +30,9 @@ a docstring or a test already says.
 - **SemVer, a static `version` in `pyproject.toml` that release-please bumps**: maturin has no
   VCS versioning. SemVer because other packages depend on lothc; pre-1.0, `feat` bumps the patch
   and a breaking change the minor.
-- **Built by maturin**: `lothc._native` comes from the crate in `native/` (typed by
-  `lothc/_native.pyi`), so every environment needs a Rust toolchain, and `uv sync` rebuilds it
-  when `native/` changes (`[tool.uv] cache-keys`).
+- **Built by maturin**: `lothc._core` comes from the crate in `rust/` (typed by
+  `lothc/_core.pyi`), so every environment needs a Rust toolchain, and `uv sync` rebuilds it
+  when `rust/` changes (`[tool.uv] cache-keys`).
 - **Wheels per interpreter and platform, built with PGO** (`wheels.yml`, `scripts/build_wheel.sh`):
   not abi3, which can't cover free-threaded builds. Each trains on its own architecture, and a
   build fails if its profile went unused.
@@ -79,7 +79,7 @@ a docstring or a test already says.
   unused-function rules are off for `lothc/` only, and pylint's `duplicate-code` is off, since the
   verbs' argument lists repeat by design.
 - **Clients over a transport.** The clients keep the public API; the transport
-  (`_transport_native.py`) does auth, sending, status checks, decoding and streaming. Each verb
+  (`_transport.py`) does auth, sending, status checks, decoding and streaming. Each verb
   returns the transport's call directly, with no wrapper coroutine.
 - **The two clients, and the async and sync transports, are near-mirrors**; implement every
   feature on both. `tests/test_sync_async_parity.py` compares their signatures and bodies, with
@@ -120,9 +120,9 @@ or editing Python here.
   which doubled the suite's time.
 - Prefer doctests for small algorithmic functions.
 
-## Transport (`native/`)
+## Transport (`rust/`)
 
-- **Why lothc has its own:** async `get(into=Struct)` runs at about 2x pyreqwest's throughput. A
+- **Why lothc has its own:** async `get(into=Struct)` runs at about 2x a reqwest binding's throughput. A
   2026-10-04 reqwest binding gained only 5-12% because it kept tokio's cross-thread hop, so this
   one has none.
 - **The design:** hyper 1.12's `client::conn::http1` over sockets the asyncio loop watches,
@@ -130,22 +130,22 @@ or editing Python here.
   drives the same futures on the calling thread in `poll(2)` with the GIL released; a sync
   wrapper over a background loop measured 2x the CPU.
 - **The only transport, on every platform** (decided 2026-12-15): there's no transport choice,
-  so no `native=` setting and no test override.
+  so no transport setting and no test override.
 - **Windows runs the same crate over Winsock, on asyncio's own loops** (decided 2026-12-15), with
-  no I/O thread, which would bring back the cross-thread hop native exists to avoid.
-  `lothc/_native_windows.py` gives the pool the loop. The default `ProactorEventLoop` has no
+  no I/O thread, which would bring back the cross-thread hop this transport exists to avoid.
+  `lothc/_windows_loop.py` gives the pool the loop. The default `ProactorEventLoop` has no
   `add_reader`, so a socket is readable when a zero-byte `sock_recv` on it completes (libuv's
   way). No Windows loop reports a socket writable again, so the bytes a full send buffer turned
   away (64 KiB at most) go to `sock_sendall`. Sync waits in `WSAPoll`, woken by a loopback socket
   pair where POSIX has a pipe. A loop that is neither the proactor nor has `add_reader` raises
   `NotImplementedError` when the client opens. On CI's Windows runner a sequential GET took about
-  0.6x pyreqwest's wall time, and less of its CPU, async and sync (2026-12-15).
-- **Windows code is in `native/src/*/windows.rs`, and an addition to a POSIX item shares one of
+  0.6x a reqwest binding's wall time, and less of its CPU, async and sync (2026-12-15).
+- **Windows code is in `rust/src/*/windows.rs`, and an addition to a POSIX item shares one of
   its lines** (`#[cfg(windows)]` mid-line): a panic location holds the file and line, so a POSIX
   line that moves changes the POSIX binary. `cmp` a macOS release build before and after.
 - **It sends what reqwest sends**: the same wire bytes, headers in the same order, the same
   redirect hops. A transport error's `str()` is a flat cause chain. Crate pins follow reqwest's
-  crates (pyreqwest 0.15.0's lockfile), and each feature uses reqwest's own crates where they
+  crates, and each feature uses reqwest's own crates where they
   exist (hyper-util's proxy matcher, compression-codecs), never a hand port.
 - **Anything unsupported raises at construction**, never a silent difference:
   `SyncHTTPClient(http2=True)` is a `ValueError` that points to `HTTPClient`.
@@ -185,11 +185,11 @@ or editing Python here.
   `http2=True`. One shared connection per origin, as hyper-util pools it; a timeout, cancel or early
   stream close aborts that stream's task (RST_STREAM), never the socket. reqwest's protocol-NACK
   resend (GOAWAY NO_ERROR, REFUSED_STREAM; at most 2, cloneable bodies only, no budget in its
-  default policy) runs in Rust below `_retried`. An h2 error is classified by pyreqwest's
+  default policy) runs in Rust below `_retried`. An h2 error is classified by
   message patterns over its cause chain (`error.rs`).
-- **The mocker runs through native's own request code** (decided 2026-11-10), answering from
+- **The mocker runs through the transport's own request code** (decided 2026-11-10), answering from
   Python handlers instead of the network, so mocked tests still see the exact request sent.
-  The engine is lothc's own (`lothc/_mocking.py`, decided 2026-11-11), not a port of pyreqwest's
+  The engine is lothc's own (`lothc/_mocking.py`, decided 2026-11-11), not a port of another library's
   Apache-2.0 mocker.
 
 ## Decisions
@@ -202,7 +202,7 @@ or editing Python here.
 - **Auth is `bearer_token`/`bearer_auth`/`basic_auth`**, at most one.
 - **`max_retry_after` (60s) stops retrying instead of clamping**, leaving the caller to schedule
   from `Retry-After`; an early retry against a long wait is usually rejected again.
-- **Retries run in one Python loop** (`_retried`, decided 2026-11-16): pyreqwest's retry
+- **Retries run in one Python loop** (`_retried`, decided 2026-11-16): a transport-level retry
   middleware cost every async request ~57us, retried or not.
 - **Retries are bounded by settings, then decided by a rule** (decided 2026-11-16):
   `retry_statuses` and `retry_methods` say what may be retried, `max_retries` (client, or per
@@ -235,7 +235,7 @@ or editing Python here.
 - **`str` means raw text**, like `bytes`. Every decode failure is a `ValueError`.
 - **A successful response that doesn't decode raises `HTTPDecodeError`** (decided 2026-11-16),
   wrapping the decode library's error (`.parse_error`, `__cause__`): unwrapped, the body, status
-  and request were unreachable. Native wraps it in Rust's `outcome()`, which alone has them.
+  and request were unreachable. The transport wraps it in Rust's `outcome()`, which alone has them.
 - **`raises=` is a class, or a list, of subclasses pinning `HTTPResponseError[P]`**, because
   Python can't `except` a parametrized generic, each optionally keyed with `status=` (decided
   2026-11-16). The first class for the status whose `P` decodes the body is raised, else plain
@@ -303,7 +303,7 @@ or editing Python here.
 - **No builder pattern.**
 - **Matching shares the real request path's encoding**, so a mock matches what a real request
   sends.
-- **Strict by default**, unlike pyreqwest's plugin.
+- **Strict by default**: a request no mock matches fails unless `strict=False`.
 
 ## Pitfalls
 
