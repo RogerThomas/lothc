@@ -6,6 +6,7 @@ from msgspec import Struct
 from pydantic import BaseModel, ValidationError
 
 from lothc import HTTPClient, HTTPDecodeError, HTTPResponseError, SyncHTTPClient
+from lothc.testing import LOTHCMocker
 
 
 class ErrorBodyModel(BaseModel):
@@ -239,7 +240,7 @@ async def test_a_non_object_json_body_decoded_as_dict_names_what_it_got(
         await client.get("json-literal", params={"value": value}, into=dict)
 
 
-async def test_response_error_message_quotes_the_status_and_a_short_body_whole(
+async def test_response_error_message_quotes_the_request_status_and_a_short_body_whole(
     client: HTTPClient,
 ) -> None:
     with pytest.raises(HTTPResponseError) as exc_info:
@@ -247,22 +248,53 @@ async def test_response_error_message_quotes_the_status_and_a_short_body_whole(
 
     body = exc_info.value.body.decode()
     assert len(body) <= 100
-    assert str(exc_info.value) == f"Request failed with status 500: {body}"
+    url = exc_info.value.request.url
+    assert str(exc_info.value) == f"GET {url} failed with status 500: {body}"
 
 
-async def test_response_error_message_cuts_a_long_body_at_100_bytes(client: HTTPClient) -> None:
+async def test_response_error_message_cuts_a_long_body_at_100_characters(
+    client: HTTPClient,
+) -> None:
     with pytest.raises(HTTPResponseError) as exc_info:
         await client.get("boom-large")
 
     first_100 = exc_info.value.body[:100].decode()
-    assert str(exc_info.value) == f"Request failed with status 500: {first_100}…"
+    url = exc_info.value.request.url
+    assert str(exc_info.value) == f"GET {url} failed with status 500: {first_100}…"
 
 
-def test_sync_response_error_message_cuts_a_long_body_at_100_bytes(
+def test_sync_response_error_message_cuts_a_long_body_at_100_characters(
     sync_client: SyncHTTPClient,
 ) -> None:
     with pytest.raises(HTTPResponseError) as exc_info:
         sync_client.get("boom-large")
 
     first_100 = exc_info.value.body[:100].decode()
-    assert str(exc_info.value) == f"Request failed with status 500: {first_100}…"
+    url = exc_info.value.request.url
+    assert str(exc_info.value) == f"GET {url} failed with status 500: {first_100}…"
+
+
+async def test_response_error_message_collapses_the_body_s_whitespace(
+    client: HTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    body = b'{\n    "error": {\n        "message": "message"\n    }\n}'
+    lothc_mocker.add_get_response(path="/items", status=404, data=body)
+
+    with pytest.raises(HTTPResponseError) as exc_info:
+        await client.get("items")
+
+    url = exc_info.value.request.url
+    expected = f'GET {url} failed with status 404: {{ "error": {{ "message": "message" }} }}'
+    assert str(exc_info.value) == expected
+
+
+async def test_response_error_message_leaves_out_the_url_s_credentials_and_query(
+    client: HTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    lothc_mocker.add_get_response(path="/items", status=404, data=b"body")
+
+    with pytest.raises(HTTPResponseError) as exc_info:
+        await client.get("http://user:password@example.com:8080/items?key=value")
+
+    expected = "GET http://example.com:8080/items failed with status 404: body"
+    assert str(exc_info.value) == expected
