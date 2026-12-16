@@ -525,7 +525,7 @@ async def _measure_peak_memory[ClientT](
     Python-level allocation in MB. Deliberately a separate pass — tracemalloc
     hooks every allocation, which would otherwise skew the timed pass above.
     Only tracks CPython object allocations, so Rust/C-side heap use (e.g.
-    lothc's native transport's) isn't reflected — this measures Python-side wrapper overhead,
+    lothc's transport's) isn't reflected — this measures Python-side wrapper overhead,
     not total process memory."""
     tracemalloc.start()
     try:

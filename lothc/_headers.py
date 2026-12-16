@@ -61,7 +61,7 @@ type _HeaderStore = dict[str, tuple[str, list[str]]]
 
 
 class _HeaderItems(Protocol):
-    """A response's raw headers, the native transport's `RawHeaders`: every value as a
+    """A response's raw headers, the transport's `RawHeaders`: every value as a
     `(name, value)` pair, names already lowercase (the `http` crate's `HeaderName`)."""
 
     def items(self) -> Iterable[tuple[str, str]]: ...
@@ -199,7 +199,7 @@ class CaseInsensitiveDict(MutableMapping[str, str]):
 
 class _LazyHeaders(CaseInsensitiveDict):
     """`Response.headers` as handed out: a `CaseInsensitiveDict` holding the response's raw headers
-    (the native transport's `RawHeaders`) until something first reads
+    (the transport's `RawHeaders`) until something first reads
     them, since most callers never do and converting cost ~15% of throughput (see CLAUDE.md).
 
     `_store` is deliberately left unset, so the first method that touches it, whichever it is,

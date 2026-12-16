@@ -39,7 +39,7 @@ from ._settings import (
     _TransportSettings,
 )
 from ._sse import SSEEvent
-from ._transport_native import _NativeTransport
+from ._transport import _Transport
 from ._types import AuthProvider, Form, Headers, JSONPayload, Params, TypedHeaders
 
 
@@ -59,7 +59,7 @@ class HTTPClient:
     _default_retry_statuses: ClassVar[frozenset[int]] = frozenset({429, 500, 502, 503, 504})
 
     _settings: _TransportSettings
-    _transport: _NativeTransport
+    _transport: _Transport
 
     # Not a @dataclass, unlike most classes here (style-guide.md §1): the constructor takes the
     # client's *settings*, while the transport's connection pool only exists between entering
@@ -217,7 +217,7 @@ class HTTPClient:
             pool_timeout=pool_timeout,
             retry_methods=_retry_method_set(retry_methods, self._default_retry_methods),
         )
-        self._transport = _NativeTransport(
+        self._transport = _Transport(
             self._settings,
             bearer_token,
             bearer_auth,

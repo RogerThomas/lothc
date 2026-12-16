@@ -31,7 +31,7 @@ def _encode_params(params: Params) -> Mapping[str, _QueryValue]:
     into a plain `Mapping` the way a real request's query string would be encoded (non-`None`
     values only) — shared by the transport and `lothc.testing`'s mock query matching. A
     plain-`Mapping` input is returned as-is (no copy) — nothing here mutates it, and every caller
-    either hands it to the native side as is or flattens it into a fresh structure of its own
+    either hands it to the Rust side as is or flattens it into a fresh structure of its own
     (`_query_pairs`), so there's nothing to gain from forcing a fresh `dict` here too."""
     match params:
         case BaseModel():

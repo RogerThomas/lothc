@@ -9,9 +9,9 @@ htmlcov/
 dist/
 
 # The Rust extension: cargo's build output, and the module an editable install puts in lothc/
-/native/target/
-/lothc/_native.*.so
-/lothc/_native.*.pyd
+/rust/target/
+/lothc/_core.*.so
+/lothc/_core.*.pyd
 *.egg-info/
 .DS_Store
 

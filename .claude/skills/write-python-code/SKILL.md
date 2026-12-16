@@ -70,7 +70,7 @@ re-derive them each time. `style-guide.md` has the full detail and worked exampl
 
 ## Project-specific (lothc's own, beyond general Python style)
 
-- **`lothc`'s public API (including `lothc.testing`) never exposes a `lothc._native` type** — no
+- **`lothc`'s public API (including `lothc.testing`) never exposes a `lothc._core` type** — no
   transport class a caller has to import, construct, or receive, and no builder pattern for
   anything public-facing. Wrap it in a plain lothc dataclass instead (see `MockRequest`/
   `MockResponse` in `lothc/testing.py` for the pattern).

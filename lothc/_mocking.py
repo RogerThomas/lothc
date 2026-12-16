@@ -1,7 +1,7 @@
 """`lothc.testing`'s mock engine: the mocks a test registers, and what becomes of each request a
 client sends while a `lothc_mocker` fixture has them installed.
 
-The native pools hand each request to `_NativeMockHook` (`lothc._native.set_mock_hook`) as the
+The pools hand each request to `_MockerHook` (`lothc._core.set_mock_hook`) as the
 client built it (URL, `default_headers`, auth, `headers=`, a `json=`/`content=` body), before its
 sending adds anything. The first mock, in the order they were registered, that matches it answers
 it; with none, it's sent for real, or, while strict, fails with an `AssertionError`, which nothing
@@ -21,10 +21,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from ._compat import BaseModel, Struct, msgspec
-from ._encode import _encode_headers, _pydantic_by_alias
-from ._errors import RequestInfo
-from ._headers import CaseInsensitiveDict
-from ._native import (
+from ._core import (
     Intercepted,
     RawHeaders,
     Stream,
@@ -33,6 +30,9 @@ from ._native import (
     mock_json,
     set_mock_hook,
 )
+from ._encode import _encode_headers, _pydantic_by_alias
+from ._errors import RequestInfo
+from ._headers import CaseInsensitiveDict
 from ._response import Response
 from ._types import Data, Headers, JSONPayload
 
@@ -96,7 +96,7 @@ type CustomHandler = (
 )
 
 
-# A mock's response as the native pools take one: status, header pairs, body.
+# A mock's response as the pools take one: status, header pairs, body.
 type _Prepared = tuple[int, list[tuple[str, str]], bytes]
 
 
@@ -446,7 +446,7 @@ def _encode_json_payload(payload: JSONPayload) -> Any:  # noqa: ANN401
 
 
 def _encoded_response(response: MockResponse) -> _Prepared:
-    """A mock's response as the native pools take one. A JSON body gets a Content-Type, which a
+    """A mock's response as the pools take one. A JSON body gets a Content-Type, which a
     caller's own header of that name then replaces, where it stands, rather than going out beside
     it."""
     if not 100 <= response.status <= 999:
@@ -500,7 +500,7 @@ def _snapshot(data: Data) -> Data:
     return data if isinstance(data, bytes) else copy.deepcopy(data)
 
 
-def _incoming_from_native(intercepted: Intercepted | SyncIntercepted) -> _Incoming:
+def _incoming_from_intercepted(intercepted: Intercepted | SyncIntercepted) -> _Incoming:
     url = intercepted.url
     parts = urlsplit(url)
     return _Incoming(
@@ -508,10 +508,10 @@ def _incoming_from_native(intercepted: Intercepted | SyncIntercepted) -> _Incomi
     )
 
 
-async def _native_answer(engine: _Engine, intercepted: Intercepted) -> Response[Any, Any]:
-    """What a mocked request on the async native transport resolves to: a mock's response,
+async def _intercepted_response(engine: _Engine, intercepted: Intercepted) -> Response[Any, Any]:
+    """What a mocked request on the async transport resolves to: a mock's response,
     through the pool's own response path, or the request sent for real."""
-    prepared = await _dispatch(engine, _incoming_from_native(intercepted))
+    prepared = await _dispatch(engine, _incoming_from_intercepted(intercepted))
     if prepared is None:
         fut = intercepted.send()
         try:
@@ -522,16 +522,16 @@ async def _native_answer(engine: _Engine, intercepted: Intercepted) -> Response[
     return intercepted.respond(*prepared)
 
 
-def _native_answer_sync(engine: _Engine, intercepted: SyncIntercepted) -> Response[Any, Any]:
-    prepared = _dispatch_sync(engine, _incoming_from_native(intercepted))
+def _intercepted_response_sync(engine: _Engine, intercepted: SyncIntercepted) -> Response[Any, Any]:
+    prepared = _dispatch_sync(engine, _incoming_from_intercepted(intercepted))
     if prepared is None:
         return intercepted.send()
     return intercepted.respond(*prepared)
 
 
 @dataclass(slots=True, eq=False)
-class _NativeMockStream:
-    """What the async native pool's `stream` returns while the mocker is installed, with
+class _MockStream:
+    """What the async pool's `stream` returns while the mocker is installed, with
     `Stream`'s methods: a mock's response, its body read in one chunk, or, if no mock answered,
     the request streamed for real."""
 
@@ -541,7 +541,7 @@ class _NativeMockStream:
     _body: bytes | None = None
 
     async def _open(self) -> tuple[int, RawHeaders, str]:
-        prepared = await _dispatch(self._engine, _incoming_from_native(self._intercepted))
+        prepared = await _dispatch(self._engine, _incoming_from_intercepted(self._intercepted))
         if prepared is None:
             stream = self._passed = self._intercepted.stream()
             return await stream.open()
@@ -570,8 +570,8 @@ class _NativeMockStream:
 
 
 @dataclass(slots=True, eq=False)
-class _SyncNativeMockStream:
-    """`_NativeMockStream` for the sync native pool, with `SyncStream`'s methods."""
+class _SyncMockStream:
+    """`_MockStream` for the sync pool, with `SyncStream`'s methods."""
 
     _engine: _Engine
     _intercepted: SyncIntercepted
@@ -579,7 +579,7 @@ class _SyncNativeMockStream:
     _body: bytes | None = None
 
     def _open(self) -> tuple[int, RawHeaders, str]:
-        prepared = _dispatch_sync(self._engine, _incoming_from_native(self._intercepted))
+        prepared = _dispatch_sync(self._engine, _incoming_from_intercepted(self._intercepted))
         if prepared is None:
             stream = self._passed = self._intercepted.stream()
             return stream.open()
@@ -606,26 +606,26 @@ class _SyncNativeMockStream:
 
 
 @dataclass(slots=True)
-class _NativeMockHook:
-    """What the native pools hand every request to while the mocker is installed
-    (`lothc._native.set_mock_hook`)."""
+class _MockerHook:
+    """What the pools hand every request to while the mocker is installed
+    (`lothc._core.set_mock_hook`)."""
 
     _engine: _Engine
 
     def request(self, intercepted: Intercepted, /) -> asyncio.Future[Response[Any, Any]]:
-        return asyncio.ensure_future(_native_answer(self._engine, intercepted))
+        return asyncio.ensure_future(_intercepted_response(self._engine, intercepted))
 
-    def stream(self, intercepted: Intercepted, /) -> _NativeMockStream:
-        return _NativeMockStream(self._engine, intercepted)
+    def stream(self, intercepted: Intercepted, /) -> _MockStream:
+        return _MockStream(self._engine, intercepted)
 
     def request_sync(self, intercepted: SyncIntercepted, /) -> Response[Any, Any]:
-        return _native_answer_sync(self._engine, intercepted)
+        return _intercepted_response_sync(self._engine, intercepted)
 
-    def stream_sync(self, intercepted: SyncIntercepted, /) -> _SyncNativeMockStream:
-        return _SyncNativeMockStream(self._engine, intercepted)
+    def stream_sync(self, intercepted: SyncIntercepted, /) -> _SyncMockStream:
+        return _SyncMockStream(self._engine, intercepted)
 
 
 def _install(engine: _Engine | None) -> None:
     """Hand every request a client sends to `engine` from now on (`None`: send them all for real
     again)."""
-    set_mock_hook(None if engine is None else _NativeMockHook(engine))
+    set_mock_hook(None if engine is None else _MockerHook(engine))

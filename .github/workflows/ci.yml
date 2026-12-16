@@ -30,7 +30,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: native
+          workspaces: rust
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: uv sync --all-extras --group dev --group perf
@@ -82,12 +82,12 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: native
+          workspaces: rust
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: uv sync --all-extras --no-default-groups --group dev
       - run: uv run --no-sync python -c "import sys; assert not sys._is_gil_enabled(), 'GIL is on'"
-      # The native transport shares its pools' state across threads, so a data race in it shows
+      # The transport shares its pools' state across threads, so a data race in it shows
       # here.
       - run: uv run --no-sync pytest tests
 
@@ -108,7 +108,7 @@ jobs:
           python-version: "3.14"
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: native
+          workspaces: rust
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: uv sync --all-extras --no-default-groups --group dev
@@ -131,7 +131,7 @@ jobs:
           python-version: "3.13"
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: native
+          workspaces: rust
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The locked dev group minus the two extras, rather than a hand-picked `pytest ...` list,

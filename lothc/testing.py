@@ -33,6 +33,7 @@ from typing import Literal, Self, cast
 import pytest
 
 from . import _report_as_public
+from ._core import mock_query
 from ._encode import _encode_headers, _encode_params, _query_pairs
 from ._mocking import (
     CustomHandler,
@@ -52,7 +53,6 @@ from ._mocking import (
     _Rule,
     _snapshot,
 )
-from ._native import mock_query
 from ._types import Data, Headers, Params, _QueryValue
 
 __all__ = ["LOTHCMock", "LOTHCMocker", "MockRequest", "MockResponse"]

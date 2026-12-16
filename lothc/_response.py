@@ -54,7 +54,7 @@ class Response[TData, THeaders: TypedHeaders | None = None]:
     http_version: str
     elapsed: float
     # A class-level default `__init__` never sets (`init=False` on a class without slots), so
-    # building a `Response`, the native side's positional call included, costs what it did
+    # building a `Response`, the Rust side's positional call included, costs what it did
     # before it existed, and an instance is no bigger. Plain `HTTPResponseError` (its `P` is
     # `object`): `.problem` is read-only, so `P` is covariant and a `match` or `isinstance` over
     # the caller's own subclasses narrows to each, `.problem` exactly typed.

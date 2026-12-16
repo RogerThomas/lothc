@@ -383,7 +383,7 @@ def _interruptible_chunk_iter(
     opens the response). Time the caller spends between chunks isn't counted: the clock
     restarts when the caller asks for the next one.
 
-    That read (the native pool's `poll(2)`) blocks the calling thread
+    That read (the pool's `poll(2)`) blocks the calling thread
     with no way to interrupt it from Python — CPython only converts SIGINT into
     `KeyboardInterrupt` on the main thread while it's executing Python bytecode. Running the
     read loop on a daemon worker thread (via `_drain_stream_chunks`) and having the main thread
