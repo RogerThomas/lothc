@@ -109,6 +109,24 @@ async for event in client.sse("events", into=ItemCreated | ItemDeleted):
 - pydantic tries each member in turn, or dispatches on an explicit discriminator field (see the
   [pydantic docs on discriminated unions](https://docs.pydantic.dev/latest/concepts/unions/#discriminated-unions)).
 
+## Your own parser — `parser`
+
+Some streams send data that no `into` type can decode. OpenAI's ends with a non-JSON
+`data: [DONE]`. Pass `parser` instead of `into`: a function that gets each event's data as
+`str` and returns `.data`.
+
+```python
+def parse_chunk(data: str) -> ChatChunk | None:
+    return None if data == "[DONE]" else msgspec.json.decode(data, type=ChatChunk)
+
+
+async for event in client.sse_post("chat/completions", json=request, parser=parse_chunk):
+    event.data  # ChatChunk
+```
+
+When `parser` returns `None`, the event is skipped. Anything it raises becomes an
+`HTTPDecodeError`. Passing both `parser` and `into` raises `TypeError`.
+
 ## Timeouts
 
 The client's `timeout` doesn't apply to `sse()`; set `read_timeout` to detect a stalled stream.

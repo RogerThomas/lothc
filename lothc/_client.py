@@ -1240,6 +1240,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: None = None,
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 5,
         reconnect_delay: float = 3.0,
@@ -1255,6 +1256,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: type[dict[Any, Any]],
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 5,
         reconnect_delay: float = 3.0,
@@ -1270,6 +1272,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: TypeAdapterTyping[TData] | DecoderTyping[TData],
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 5,
         reconnect_delay: float = 3.0,
@@ -1285,6 +1288,23 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: TypeForm[TData],
+        parser: None = None,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 5,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+    ) -> AsyncGenerator[SSEEvent[TData]]: ...
+    @overload
+    def sse[TData](
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        into: None = None,
+        parser: Callable[[str], TData | None],
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 5,
         reconnect_delay: float = 3.0,
@@ -1299,6 +1319,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: TypeForm[Any] | TypeAdapterTyping[Any] | DecoderTyping[Any] | None = None,
+        parser: Callable[[str], Any] | None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 5,
         reconnect_delay: float = 3.0,
@@ -1327,6 +1348,10 @@ class HTTPClient:
         event (`None` for unlimited, `0` to disable — the error is raised instead). A clean close
         ends the stream, unless `reconnect_on_close=True` (browser `EventSource` behavior); a 204
         always ends it.
+
+        `parser` replaces `into` with your own function: it gets each event's data as `str` and
+        returns `.data`, or `None` to skip the event (e.g. OpenAI's closing `data: [DONE]`).
+        Anything it raises is an `HTTPDecodeError`. Passing both is a `TypeError`.
         """
         return self._transport.sse(
             "GET",
@@ -1338,6 +1363,7 @@ class HTTPClient:
             None,
             None,
             into,
+            parser,
             skip_auth=skip_auth,
             raises=raises,
             max_reconnects=max_reconnects,
@@ -1358,6 +1384,7 @@ class HTTPClient:
         data: Params | None = None,
         content: str | bytes | None = None,
         into: None = None,
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 0,
         reconnect_delay: float = 3.0,
@@ -1376,6 +1403,7 @@ class HTTPClient:
         data: Params | None = None,
         content: str | bytes | None = None,
         into: type[dict[Any, Any]],
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 0,
         reconnect_delay: float = 3.0,
@@ -1394,6 +1422,7 @@ class HTTPClient:
         data: Params | None = None,
         content: str | bytes | None = None,
         into: TypeAdapterTyping[TData] | DecoderTyping[TData],
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 0,
         reconnect_delay: float = 3.0,
@@ -1412,6 +1441,26 @@ class HTTPClient:
         data: Params | None = None,
         content: str | bytes | None = None,
         into: TypeForm[TData],
+        parser: None = None,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 0,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+    ) -> AsyncGenerator[SSEEvent[TData]]: ...
+    @overload
+    def sse_post[TData](
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        json: JSONPayload | None = None,
+        data: Params | None = None,
+        content: str | bytes | None = None,
+        into: None = None,
+        parser: Callable[[str], TData | None],
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 0,
         reconnect_delay: float = 3.0,
@@ -1429,6 +1478,7 @@ class HTTPClient:
         data: Params | None = None,
         content: str | bytes | None = None,
         into: TypeForm[Any] | TypeAdapterTyping[Any] | DecoderTyping[Any] | None = None,
+        parser: Callable[[str], Any] | None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 0,
         reconnect_delay: float = 3.0,
@@ -1453,6 +1503,7 @@ class HTTPClient:
             data,
             content,
             into,
+            parser,
             skip_auth=skip_auth,
             raises=raises,
             max_reconnects=max_reconnects,

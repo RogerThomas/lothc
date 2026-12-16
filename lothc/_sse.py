@@ -16,6 +16,7 @@ from ._decode import (
     _decoder_for,
     _Into,
     _SSEBytesDecoder,
+    _SSEParserDecoder,
     _TextDecoder,
 )
 from ._errors import HTTPTransportError, RequestInfo, _decode_error
@@ -170,10 +171,12 @@ def _verify_sse_head(state: _SSEStreamState, head: _ResponseHead) -> None:
     _verify_sse_response(state, head.status, head.headers.get("content-type"))
 
 
-def _sse_data_decoder(into: _Into) -> _Decoder:
+def _sse_data_decoder(into: _Into, parser: Callable[[str], object] | None) -> _Decoder:
     """The decoder for each SSE event's `data`, resolved once per stream. Never `None`, unlike
     `_decoder_for`'s: `data` arrives as text, so the default (`into=None`) keeps it as text and
-    `into=bytes` encodes it back."""
+    `into=bytes` encodes it back. A `parser` is never given with an `into` (`sse()` refuses it)."""
+    if parser is not None:
+        return _SSEParserDecoder(parser)
     if into is bytes:
         return _SSEBytesDecoder()
     decoder = _decoder_for(into)
@@ -192,7 +195,8 @@ def _dispatch_sse_record(
     `.id` comes from the *persisted* last-event-id buffer, not this record alone — per spec an
     event with no `id:` line carries the most recent id seen on the stream, and the buffer is
     only cleared by an explicit empty `id:` line. Data that doesn't decode is an
-    `HTTPDecodeError` carrying the connection's `head` and `request`.
+    `HTTPDecodeError` carrying the connection's `head` and `request`. A `parser=`'s `None` builds
+    no event; `into=`'s decoded JSON `null` does.
     """
     # UTF-8 with replacement, as the spec's own decode step does, rather than raising.
     parsed_record = _parse_sse_record(record.decode(errors="replace"))
@@ -202,12 +206,17 @@ def _dispatch_sse_record(
         state.last_event_id = parsed_record.id
     if parsed_record.data is None:
         return None
+    # A `parser=` is the caller's own code, so anything it raises is a decode failure.
+    parsing = isinstance(decoder, _SSEParserDecoder)
+    failures = Exception if parsing else (ValueError, RecursionError)
     try:
         data = _decode_json_line(parsed_record.data, decoder)
-    except (ValueError, RecursionError) as error:
+    except failures as error:
         raise _decode_error(
             error, head.status, parsed_record.data.encode(), request, head.headers
         ) from error
+    if parsing and data is None:
+        return None
     return SSEEvent(id=state.last_event_id, event=parsed_record.event, data=data)
 
 
@@ -292,6 +301,7 @@ def _sse_connection_sync(
 async def _sse_events(
     connect: Callable[[str], _StreamSource],
     into: _Into,
+    parser: Callable[[str], object] | None,
     raises: _RaisesArg | None,
     *,
     max_reconnects: int | None,
@@ -302,7 +312,7 @@ async def _sse_events(
     (sending `Last-Event-ID` when there is one), reconnected per the WHATWG EventSource model."""
     _validate_raises(raises)
     # Resolved once per stream, not per event or per reconnect.
-    decoder = _sse_data_decoder(into)
+    decoder = _sse_data_decoder(into, parser)
     state = _SSEStreamState(retry_delay=reconnect_delay)
     consecutive_reconnects = 0
     while True:
@@ -339,6 +349,7 @@ async def _sse_events(
 def _sse_events_sync(
     connect: Callable[[str], _SyncStreamSource],
     into: _Into,
+    parser: Callable[[str], object] | None,
     raises: _RaisesArg | None,
     *,
     max_reconnects: int | None,
@@ -349,7 +360,7 @@ def _sse_events_sync(
     """Sync mirror of `_sse_events`."""
     _validate_raises(raises)
     # Resolved once per stream, not per event or per reconnect.
-    decoder = _sse_data_decoder(into)
+    decoder = _sse_data_decoder(into, parser)
     state = _SSEStreamState(retry_delay=reconnect_delay)
     consecutive_reconnects = 0
     while True:

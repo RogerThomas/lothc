@@ -1237,6 +1237,7 @@ class SyncHTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: None = None,
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 5,
         reconnect_delay: float = 3.0,
@@ -1253,6 +1254,7 @@ class SyncHTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: type[dict[Any, Any]],
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 5,
         reconnect_delay: float = 3.0,
@@ -1269,6 +1271,7 @@ class SyncHTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: TypeAdapterTyping[TData] | DecoderTyping[TData],
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 5,
         reconnect_delay: float = 3.0,
@@ -1285,6 +1288,24 @@ class SyncHTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: TypeForm[TData],
+        parser: None = None,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 5,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+        interruptible: bool = False,
+    ) -> Generator[SSEEvent[TData]]: ...
+    @overload
+    def sse[TData](
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        into: None = None,
+        parser: Callable[[str], TData | None],
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 5,
         reconnect_delay: float = 3.0,
@@ -1300,6 +1321,7 @@ class SyncHTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: TypeForm[Any] | TypeAdapterTyping[Any] | DecoderTyping[Any] | None = None,
+        parser: Callable[[str], Any] | None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 5,
         reconnect_delay: float = 3.0,
@@ -1330,6 +1352,10 @@ class SyncHTTPClient:
         ends the stream, unless `reconnect_on_close=True` (browser `EventSource` behavior); a 204
         always ends it.
 
+        `parser` replaces `into` with your own function: it gets each event's data as `str` and
+        returns `.data`, or `None` to skip the event (e.g. OpenAI's closing `data: [DONE]`).
+        Anything it raises is an `HTTPDecodeError`. Passing both is a `TypeError`.
+
         `interruptible=True` runs the blocking read loop on a daemon worker thread so Ctrl-C
         works while waiting between events (the default `False` leaves Ctrl-C dead in that
         wait — see the `interruptible` section of `docs/sse.md`). Abandoning an interruptible
@@ -1352,6 +1378,7 @@ class SyncHTTPClient:
             None,
             None,
             into,
+            parser,
             skip_auth=skip_auth,
             raises=raises,
             max_reconnects=max_reconnects,
@@ -1373,6 +1400,7 @@ class SyncHTTPClient:
         data: Params | None = None,
         content: str | bytes | None = None,
         into: None = None,
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 0,
         reconnect_delay: float = 3.0,
@@ -1392,6 +1420,7 @@ class SyncHTTPClient:
         data: Params | None = None,
         content: str | bytes | None = None,
         into: type[dict[Any, Any]],
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 0,
         reconnect_delay: float = 3.0,
@@ -1411,6 +1440,7 @@ class SyncHTTPClient:
         data: Params | None = None,
         content: str | bytes | None = None,
         into: TypeAdapterTyping[TData] | DecoderTyping[TData],
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 0,
         reconnect_delay: float = 3.0,
@@ -1430,6 +1460,27 @@ class SyncHTTPClient:
         data: Params | None = None,
         content: str | bytes | None = None,
         into: TypeForm[TData],
+        parser: None = None,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 0,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+        interruptible: bool = False,
+    ) -> Generator[SSEEvent[TData]]: ...
+    @overload
+    def sse_post[TData](
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        json: JSONPayload | None = None,
+        data: Params | None = None,
+        content: str | bytes | None = None,
+        into: None = None,
+        parser: Callable[[str], TData | None],
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 0,
         reconnect_delay: float = 3.0,
@@ -1448,6 +1499,7 @@ class SyncHTTPClient:
         data: Params | None = None,
         content: str | bytes | None = None,
         into: TypeForm[Any] | TypeAdapterTyping[Any] | DecoderTyping[Any] | None = None,
+        parser: Callable[[str], Any] | None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 0,
         reconnect_delay: float = 3.0,
@@ -1475,6 +1527,7 @@ class SyncHTTPClient:
             data,
             content,
             into,
+            parser,
             skip_auth=skip_auth,
             raises=raises,
             max_reconnects=max_reconnects,

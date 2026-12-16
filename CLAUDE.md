@@ -278,6 +278,9 @@ or editing Python here.
   never touches the stream. `SSEEvent.id` is a `str`, `""` when absent, as in the spec.
 - **`sse_post()` doesn't reconnect by default** (`max_reconnects=0`, decided 2026-12-16):
   reconnecting re-sends the POST, which re-runs it (an LLM generation, say).
+- **`sse()`/`sse_post()` take `parser=`** (decided 2026-12-16), a separate parameter rather
+  than a callable `into=`, since a class is callable too. Its `None` skips the event, for
+  sentinels such as OpenAI's non-JSON `data: [DONE]`.
 - **Streaming verbs are typed `Generator`/`AsyncGenerator`**, so callers can close them early.
 - **`download()` exists to cut `get()`'s peak memory**, and writes `dest=` atomically.
 

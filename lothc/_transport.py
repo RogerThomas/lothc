@@ -1656,6 +1656,7 @@ class _Transport:  # pylint: disable=too-many-instance-attributes
         data: Params | None,
         content: str | bytes | None,
         into: _Into,
+        parser: Callable[[str], object] | None,
         *,
         skip_auth: bool,
         raises: _RaisesArg | None,
@@ -1663,7 +1664,10 @@ class _Transport:  # pylint: disable=too-many-instance-attributes
         reconnect_delay: float,
         reconnect_on_close: bool,
     ) -> AsyncGenerator[SSEEvent[Any]]:
-        """`sse()`/`sse_post()`'s events. `timeout` is each connection's total cap, if given."""
+        """`sse()`/`sse_post()`'s events. `timeout` is each connection's total cap, if given.
+        Not a generator itself, so passing both `into` and `parser` raises at the call."""
+        if into is not None and parser is not None:
+            raise TypeError("Provide at most one of 'into' or 'parser'")
         call = _StreamCall(
             params,
             headers,
@@ -1679,6 +1683,7 @@ class _Transport:  # pylint: disable=too-many-instance-attributes
         return _sse_events(
             partial(self._sse_source, method, path, call),
             into,
+            parser,
             raises,
             max_reconnects=max_reconnects,
             reconnect_delay=reconnect_delay,
@@ -2327,6 +2332,7 @@ class _SyncTransport:
         data: Params | None,
         content: str | bytes | None,
         into: _Into,
+        parser: Callable[[str], object] | None,
         *,
         skip_auth: bool,
         raises: _RaisesArg | None,
@@ -2335,7 +2341,10 @@ class _SyncTransport:
         reconnect_on_close: bool,
         interruptible: bool,
     ) -> Generator[SSEEvent[Any]]:
-        """`sse()`/`sse_post()`'s events. `timeout` is each connection's total cap, if given."""
+        """`sse()`/`sse_post()`'s events. `timeout` is each connection's total cap, if given.
+        Not a generator itself, so passing both `into` and `parser` raises at the call."""
+        if into is not None and parser is not None:
+            raise TypeError("Provide at most one of 'into' or 'parser'")
         call = _StreamCall(
             params,
             headers,
@@ -2351,6 +2360,7 @@ class _SyncTransport:
         return _sse_events_sync(
             partial(self._sse_source, method, path, call),
             into,
+            parser,
             raises,
             max_reconnects=max_reconnects,
             reconnect_delay=reconnect_delay,

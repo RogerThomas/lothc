@@ -4,6 +4,7 @@ import sys
 from collections import defaultdict
 from collections.abc import (
     Buffer,
+    Callable,
     Mapping,
 )
 from dataclasses import dataclass, field, fields, is_dataclass
@@ -143,6 +144,17 @@ class _SSEBytesDecoder:
         return data.encode() if isinstance(data, str) else bytes(data)
 
 
+@dataclass(slots=True)
+class _SSEParserDecoder:
+    """`sse(parser=)`: an event's `data` text through the caller's own function, whose `None`
+    skips the event (`_dispatch_sse_record`). Only `sse()` uses it."""
+
+    parser: Callable[[str], object]
+
+    def decode(self, data: Buffer | str) -> object:
+        return self.parser(data if isinstance(data, str) else str(data, "utf-8"))
+
+
 type _Decoder = (
     Decoder[Any]
     | TypeAdapter[Any]
@@ -150,6 +162,7 @@ type _Decoder = (
     | _DictSubclassDecoder
     | _TextDecoder
     | _SSEBytesDecoder
+    | _SSEParserDecoder
 )
 type _Into = TypeForm[Any] | TypeAdapterTyping[Any] | DecoderTyping[Any] | None
 
