@@ -1169,6 +1169,27 @@ class TestAppHandler(BaseHTTPRequestHandler):
         else:
             self._write_json(int(params["status"][0]), {"refused": True})
 
+    def _write_sse_echo_body(self, query: str) -> None:
+        # One event per connection (per `key`; its id the connection number) echoing the request's
+        # method, body, Content-Type and `Last-Event-ID` values. The first connection then breaks
+        # mid-stream (a chunked body never terminated); every later one ends cleanly.
+        attempt = self._bump_counter(parse_qs(query)["key"][0])
+        _, body = self._read_body()
+        data = {
+            "method": self.command,
+            "body": body.decode(),
+            "content_type": self.headers.get("Content-Type"),
+            "last": self.headers.get_all("Last-Event-ID", []),
+        }
+        record = f"id: {attempt}\ndata: {json.dumps(data)}\n\n"
+        if attempt == 1:
+            self._start_sse_response(chunked=True)
+            self._write_sse_chunk(record)
+            return
+        self._start_sse_response()
+        self.wfile.write(record.encode())
+        self.wfile.flush()
+
     def _handle_oauth_token_broken(self, query: str) -> None:
         # A token endpoint answering 200 with something that isn't a usable token: `shape=not-json`
         # (an HTML page) or `shape=no-access-token` (JSON without `access_token`).
@@ -1195,6 +1216,7 @@ class TestAppHandler(BaseHTTPRequestHandler):
             "/redirect-loop-counted": self._handle_counted_redirect_loop,
             "/events-drops": self._write_sse_drops,
             "/events-then-status": self._write_sse_then_status,
+            "/events-echo-body": self._write_sse_echo_body,
             "/oauth/token-broken": self._handle_oauth_token_broken,
             "/partial-body": self._handle_partial_body,
             "/partial-body-seen": self._handle_partial_body_seen,

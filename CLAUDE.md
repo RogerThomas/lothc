@@ -62,7 +62,6 @@ a docstring or a test already says.
 
 ## Scope
 
-- **Not done yet:** `sse_post` (deferred by the user).
 - **Only if someone asks:** request/response hooks, a generic `request()`, streaming uploads,
   status/headers on the streaming verbs, cookie-jar access.
 - **Deliberately not exposed:** per-algorithm compression toggles, `interface`, `tcp_nodelay`,
@@ -277,6 +276,8 @@ or editing Python here.
   withholds trickling bytes until EOF.
 - **`sse()` follows the WHATWG EventSource model** for reconnects; the client's total `timeout`
   never touches the stream. `SSEEvent.id` is a `str`, `""` when absent, as in the spec.
+- **`sse_post()` doesn't reconnect by default** (`max_reconnects=0`, decided 2026-12-16):
+  reconnecting re-sends the POST, which re-runs it (an LLM generation, say).
 - **Streaming verbs are typed `Generator`/`AsyncGenerator`**, so callers can close them early.
 - **`download()` exists to cut `get()`'s peak memory**, and writes `dest=` atomically.
 

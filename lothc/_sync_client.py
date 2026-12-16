@@ -1343,10 +1343,137 @@ class SyncHTTPClient:
         each leaked connection is bounded.
         """
         return self._transport.sse(
+            "GET",
             path,
             params,
             headers,
             timeout,
+            None,
+            None,
+            None,
+            into,
+            skip_auth=skip_auth,
+            raises=raises,
+            max_reconnects=max_reconnects,
+            reconnect_delay=reconnect_delay,
+            reconnect_on_close=reconnect_on_close,
+            interruptible=interruptible,
+        )
+
+    @overload
+    def sse_post(
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        json: JSONPayload | None = None,
+        data: Params | None = None,
+        content: str | bytes | None = None,
+        into: None = None,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 0,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+        interruptible: bool = False,
+    ) -> Generator[SSEEvent[str]]: ...
+    @overload
+    def sse_post(
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        json: JSONPayload | None = None,
+        data: Params | None = None,
+        content: str | bytes | None = None,
+        into: type[dict[Any, Any]],
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 0,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+        interruptible: bool = False,
+    ) -> Generator[SSEEvent[dict[str, Any]]]: ...
+    @overload
+    def sse_post[TData](
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        json: JSONPayload | None = None,
+        data: Params | None = None,
+        content: str | bytes | None = None,
+        into: TypeAdapterTyping[TData] | DecoderTyping[TData],
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 0,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+        interruptible: bool = False,
+    ) -> Generator[SSEEvent[TData]]: ...
+    @overload
+    def sse_post[TData](
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        json: JSONPayload | None = None,
+        data: Params | None = None,
+        content: str | bytes | None = None,
+        into: TypeForm[TData],
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 0,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+        interruptible: bool = False,
+    ) -> Generator[SSEEvent[TData]]: ...
+    def sse_post(
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        json: JSONPayload | None = None,
+        data: Params | None = None,
+        content: str | bytes | None = None,
+        into: TypeForm[Any] | TypeAdapterTyping[Any] | DecoderTyping[Any] | None = None,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 0,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+        interruptible: bool = False,
+    ) -> Generator[SSEEvent[Any]]:
+        """Like `sse`, but POST a body first, the shape LLM APIs use for a streamed
+        completion: the same `json`/`data`/`content` options as `post` (at most one, else
+        `ValueError`).
+
+        A dropped connection raises instead of reconnecting (`max_reconnects=0`), since
+        reconnecting re-sends the POST, which re-runs whatever it started (an LLM generation,
+        say). Pass `max_reconnects` to opt in: each reconnect re-sends the same body with
+        `Last-Event-ID`, otherwise exactly as `sse` reconnects.
+
+        `interruptible` works as on `sse`, leaks included.
+        """
+        return self._transport.sse(
+            "POST",
+            path,
+            params,
+            headers,
+            timeout,
+            json,
+            data,
+            content,
             into,
             skip_auth=skip_auth,
             raises=raises,

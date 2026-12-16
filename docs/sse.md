@@ -152,6 +152,24 @@ async for event in client.sse(
 Records without a `data:` line dispatch no event, but their `id:` and `retry:` fields still take
 effect — a server can prime the reconnect delay or the last-event-id before sending anything.
 
+## POST with a body — `sse_post`
+
+`sse_post()` takes the same arguments as `sse()` plus a request body: at most one of `json=`,
+`data=` or `content=`, as `post()` takes them. LLM APIs stream a completion this way:
+
+```python
+async for event in client.sse_post(
+    "v1/chat/completions",
+    json={"model": "model", "stream": True, "messages": [...]},
+    into=dict,
+):
+    ...
+```
+
+`sse_post()` doesn't reconnect by default (`max_reconnects=0`): a dropped stream raises, since a
+reconnect sends the POST again, which would run the generation again. Pass `max_reconnects` to
+opt in. Each reconnect then sends the same body with `Last-Event-ID`.
+
 ## Errors
 
 A 4xx/5xx response always raises `HTTPResponseError`, before the connection's first event is

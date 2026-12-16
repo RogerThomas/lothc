@@ -1369,12 +1369,14 @@ class _Transport:  # pylint: disable=too-many-instance-attributes
             last_event_id,
         )
 
-    def _sse_source(self, path: str, call: _StreamCall, last_event_id: str) -> _PoolStreamSource:
+    def _sse_source(
+        self, method: str, path: str, call: _StreamCall, last_event_id: str
+    ) -> _PoolStreamSource:
         pool = self._pool
         if pool is None:
             raise self._closed_error()
         return self._stream_source(
-            pool, "GET", path, call, "text/event-stream", last_event_id or None
+            pool, method, path, call, "text/event-stream", last_event_id or None
         )
 
     async def open(self) -> None:
@@ -1645,10 +1647,14 @@ class _Transport:  # pylint: disable=too-many-instance-attributes
 
     def sse(
         self,
+        method: str,
         path: str,
         params: Params | None,
         headers: Headers | None,
         timeout: float | None,
+        json: JSONPayload | None,
+        data: Params | None,
+        content: str | bytes | None,
         into: _Into,
         *,
         skip_auth: bool,
@@ -1657,17 +1663,21 @@ class _Transport:  # pylint: disable=too-many-instance-attributes
         reconnect_delay: float,
         reconnect_on_close: bool,
     ) -> AsyncGenerator[SSEEvent[Any]]:
-        """`sse()`'s events. `timeout` is each connection's total cap, if given."""
+        """`sse()`/`sse_post()`'s events. `timeout` is each connection's total cap, if given."""
         call = _StreamCall(
             params,
             headers,
             timeout,
+            json,
+            data,
+            None,
+            content,
             skip_auth=skip_auth,
             check_status=True,
             raises=raises,
         )
         return _sse_events(
-            partial(self._sse_source, path, call),
+            partial(self._sse_source, method, path, call),
             into,
             raises,
             max_reconnects=max_reconnects,
@@ -2052,13 +2062,13 @@ class _SyncTransport:
         )
 
     def _sse_source(
-        self, path: str, call: _StreamCall, last_event_id: str
+        self, method: str, path: str, call: _StreamCall, last_event_id: str
     ) -> _SyncPoolStreamSource:
         pool = self._pool
         if pool is None:
             raise self._closed_error()
         return self._stream_source(
-            pool, "GET", path, call, "text/event-stream", last_event_id or None
+            pool, method, path, call, "text/event-stream", last_event_id or None
         )
 
     def open(self) -> None:
@@ -2308,10 +2318,14 @@ class _SyncTransport:
 
     def sse(
         self,
+        method: str,
         path: str,
         params: Params | None,
         headers: Headers | None,
         timeout: float | None,
+        json: JSONPayload | None,
+        data: Params | None,
+        content: str | bytes | None,
         into: _Into,
         *,
         skip_auth: bool,
@@ -2321,17 +2335,21 @@ class _SyncTransport:
         reconnect_on_close: bool,
         interruptible: bool,
     ) -> Generator[SSEEvent[Any]]:
-        """`sse()`'s events. `timeout` is each connection's total cap, if given."""
+        """`sse()`/`sse_post()`'s events. `timeout` is each connection's total cap, if given."""
         call = _StreamCall(
             params,
             headers,
             timeout,
+            json,
+            data,
+            None,
+            content,
             skip_auth=skip_auth,
             check_status=True,
             raises=raises,
         )
         return _sse_events_sync(
-            partial(self._sse_source, path, call),
+            partial(self._sse_source, method, path, call),
             into,
             raises,
             max_reconnects=max_reconnects,

@@ -136,6 +136,9 @@ Every body verb returns a `Response[TData]`: `.data` (the body decoded as `into`
   yields `SSEEvent(id=, event=, data=)` (kw-only dataclass, `SSEEvent[TData]`).
   `into` controls `.data` only (default `str`); any type expression | `TypeAdapter` | `Decoder`.
   `.event` and `.id` are always `str`, defaulting to `"message"` and `""` as the spec does.
+- `sse_post(path, *, ..., json=None, data=None, content=None, into=None, max_reconnects=0, ...) -> Generator[SSEEvent[TData]]` —
+  `sse` over a POST with a body (at most one of `json`/`data`/`content`, no `form`); doesn't
+  reconnect unless `max_reconnects` is set, since a reconnect re-sends the POST
 - `stream_get(path, *, params=None, headers=None, into=None) -> Generator[bytes | TLine]` —
   raw unbuffered bytes by default; `into` switches to newline-buffered per-line decode
 - `stream_post(path, *, ..., json=None, data=None, form=None, content=None, into=None, ...) -> Generator[bytes | TLine]`

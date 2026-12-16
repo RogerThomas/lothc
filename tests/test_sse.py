@@ -751,3 +751,110 @@ def test_sync_sse_invalid_utf8_is_replaced_not_raised(sync_client: SyncHTTPClien
     events = list(sync_client.sse("events-lenient", max_reconnects=0))
 
     assert events[1].data == "bad-�-byte"
+
+
+class EchoedPost(Struct):
+    method: str
+    body: str
+    content_type: str | None
+    last: list[str]
+
+
+async def _collect_echoed_content_post(
+    client: HTTPClient, server_key: str, events: list[EchoedPost]
+) -> None:
+    async for event in client.sse_post(
+        "events-echo-body", params={"key": server_key}, content="content", into=EchoedPost
+    ):
+        events.append(event.data)
+
+
+def _collect_echoed_data_post_sync(
+    client: SyncHTTPClient, server_key: str, events: list[EchoedPost]
+) -> None:
+    events.extend(
+        event.data
+        for event in client.sse_post(
+            "events-echo-body", params={"key": server_key}, data={"data": "data"}, into=EchoedPost
+        )
+    )
+
+
+async def test_sse_post_reconnects_re_sending_the_json_body_when_opted_in(
+    client: HTTPClient, server_key: str
+) -> None:
+    events = [
+        event.data
+        async for event in client.sse_post(
+            "events-echo-body",
+            params={"key": server_key},
+            json={"prompt": "prompt"},
+            into=EchoedPost,
+            max_reconnects=1,
+            reconnect_delay=0.001,
+        )
+    ]
+
+    assert events == [
+        EchoedPost("POST", '{"prompt":"prompt"}', "application/json", []),
+        EchoedPost("POST", '{"prompt":"prompt"}', "application/json", ["1"]),
+    ]
+
+
+def test_sync_sse_post_reconnects_re_sending_the_json_body_when_opted_in(
+    sync_client: SyncHTTPClient, server_key: str
+) -> None:
+    events = [
+        event.data
+        for event in sync_client.sse_post(
+            "events-echo-body",
+            params={"key": server_key},
+            json={"prompt": "prompt"},
+            into=EchoedPost,
+            max_reconnects=1,
+            reconnect_delay=0.001,
+        )
+    ]
+
+    assert events == [
+        EchoedPost("POST", '{"prompt":"prompt"}', "application/json", []),
+        EchoedPost("POST", '{"prompt":"prompt"}', "application/json", ["1"]),
+    ]
+
+
+async def test_sse_post_raises_a_dropped_stream_instead_of_reconnecting_by_default(
+    client: HTTPClient, server_key: str
+) -> None:
+    events: list[EchoedPost] = []
+    with pytest.raises(HTTPConnectionError):
+        await _collect_echoed_content_post(client, server_key, events)
+
+    hits = (await client.get("hits", params={"key": server_key}, into=dict)).data["hits"]
+    assert events == [EchoedPost("POST", "content", None, [])]
+    assert hits == 1
+
+
+def test_sync_sse_post_raises_a_dropped_stream_instead_of_reconnecting_by_default(
+    sync_client: SyncHTTPClient, server_key: str
+) -> None:
+    events: list[EchoedPost] = []
+    with pytest.raises(HTTPConnectionError):
+        _collect_echoed_data_post_sync(sync_client, server_key, events)
+
+    hits = sync_client.get("hits", params={"key": server_key}, into=dict).data["hits"]
+    assert events == [EchoedPost("POST", "data=data", "application/x-www-form-urlencoded", [])]
+    assert hits == 1
+
+
+async def test_sse_post_raises_on_an_error_status(client: HTTPClient) -> None:
+    with pytest.raises(HTTPResponseError) as exc_info:
+        _ = [event async for event in client.sse_post("missing", json={"prompt": "prompt"})]
+
+    assert exc_info.value.status == 404
+
+
+def test_sync_sse_post_raises_on_an_error_status(sync_client: SyncHTTPClient) -> None:
+    with pytest.raises(HTTPResponseError) as exc_info:
+        _ = list(sync_client.sse_post("missing", json={"prompt": "prompt"}))
+
+    assert exc_info.value.status == 404
