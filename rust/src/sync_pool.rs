@@ -16,8 +16,8 @@
 //! Sockets are set up as `connect.rs` says, and every wait is bounded by the request's `Limits`:
 //! its total timeout, `connect_timeout` while connecting (a TLS handshake included, which the
 //! first request drives) and `read_timeout`. A sync body is read only when the caller asks for a
-//! chunk, so `read_timeout`'s gap starts again with each read: unlike pyreqwest, whose reader
-//! reads ahead into a two-chunk buffer, a caller slower than `read_timeout` doesn't time out.
+//! chunk, so `read_timeout`'s gap starts again with each read: a caller slower than
+//! `read_timeout` doesn't time out.
 //!
 //! A request that finds no idle connection waits in its origin's queue while it opens one of its
 //! own, as hyper-util's checkout races its connect: a connection another thread frees meanwhile
@@ -44,10 +44,10 @@
 //! the request's total timeout, if any. A body read to its end returns the connection to the
 //! pool; a stream closed or dropped early closes it, so the server sees the hang-up.
 //!
-//! `close()` fails every request still running with the `RuntimeError` a request after it raises,
-//! as pyreqwest's does: it shuts down the sockets in `InFlight`, which wakes their threads' poll(2),
+//! `close()` fails every request still running with the `RuntimeError` a request after it raises:
+//! it shuts down the sockets in `InFlight`, which wakes their threads' poll(2),
 //! and wakes every thread waiting for a `max_connections` slot. A stream's body, once its head has
-//! arrived, outlives the client, as on pyreqwest. Windows' waits are in `sync_pool/windows.rs`.
+//! arrived, outlives the client. Windows' waits are in `sync_pool/windows.rs`.
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::future::{poll_fn, Future};
@@ -1002,7 +1002,7 @@ impl SyncPool {
         for _ in 0..3 {
             let mut conn = self.checkout(target, limits)?;
             let outcome = send_on(&mut conn, request, limits);
-            // Left even with the head in: its body outlives the client, as on pyreqwest.
+            // Left even with the head in: its body outlives the client.
             if conn.leave() {
                 return Err(Failure::Closed);
             }
@@ -1086,7 +1086,7 @@ impl SyncPool {
         connect: &ConnectOptions,
     ) -> PyResult<Self> {
         // The client's `timeout` is only converted, so that a bad one fails on entry with pyo3's
-        // own message, as on pyreqwest's builder: each request carries its own timeout.
+        // own message: each request carries its own timeout.
         let _ = timeout;
         let max_connections = checked_max_connections(max_connections)?;
         Ok(Self {

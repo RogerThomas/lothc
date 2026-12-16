@@ -1,10 +1,10 @@
-//! Proxies, picked and spoken as pyreqwest 0.15 (reqwest 0.13.5, hyper-util 0.1.21) does.
+//! Proxies, picked and spoken as reqwest 0.13.5 (with hyper-util 0.1.21) does.
 //!
 //! Which proxy a request takes is hyper-util's own `Matcher`, built once when the client opens, as
 //! reqwest builds it in `ClientBuilder::build`: lothc's `proxy=`/`no_proxy=` are reqwest's
 //! `Proxy::all(..).no_proxy(..)`, which turns the environment's proxies off; without them the
 //! environment's apply (`Matcher::from_system`, which is environment variables only without
-//! hyper-util's `client-proxy-system`, as in pyreqwest's build: `ALL_PROXY`, `HTTP_PROXY`,
+//! hyper-util's `client-proxy-system`: `ALL_PROXY`, `HTTP_PROXY`,
 //! `HTTPS_PROXY`, `NO_PROXY`, uppercase first, and none of them when `REQUEST_METHOD` is set).
 //!
 //! How a connection goes through it (reqwest's `connect.rs`): an `http://` target through an HTTP
@@ -111,8 +111,7 @@ pub(crate) enum Handshake {
     Socks4(Socks4Address),
 }
 
-/// `proxy=` as pyreqwest hands it to reqwest: parsed as a URL (pyreqwest's `UrlType`, its error a
-/// `ValueError`), then reqwest's `IntoProxy` (a URL without a host is retried with `http://` in
+/// `proxy=` as reqwest takes it: parsed as a URL (its error a `ValueError`), then reqwest's `IntoProxy` (a URL without a host is retried with `http://` in
 /// front, as a bare `host:port` parses as a scheme and a path; SOCKS without a port gets 1080),
 /// then serialized, as `Proxy::into_matcher` passes it to hyper-util.
 fn explicit_proxy(proxy: &str) -> PyResult<String> {
@@ -238,8 +237,7 @@ impl Route {
     /// The host a `socks4://` or `socks5://` proxy wants resolved here before connecting to it,
     /// if any: the target's (`host` as a URL serializes it), unless it is an IPv4 address
     /// already. reqwest resolves the URI's host as written, so an IPv6 address goes to the
-    /// resolver in its brackets, which no resolver takes: such a request fails, as it does with
-    /// pyreqwest.
+    /// resolver in its brackets, which no resolver takes: such a request fails.
     pub(crate) fn resolve_locally(&self, host: &str) -> Option<String> {
         let (Self::Socks5 { remote_dns: false, .. } | Self::Socks4 { remote_dns: false, .. }) = self else { return None };
         host.parse::<IpAddr>().is_err().then(|| host.to_owned())

@@ -99,20 +99,12 @@ drop the `await`s, and everything still applies.
 
 ## Why?
 
-[pyreqwest](https://github.com/MarkusSintonen/pyreqwest) is a genuinely great Rust-backed HTTP
-client, and the inspiration for lothc. Its API is a builder (`client.get(url).build()` before you
-can `.send()`), so lothc has the `requests`/`httpx` call shape, on its own Rust transport that
-sends what reqwest sends, faster still.
-
 Where other clients' `.json()` returns an unvalidated `dict`, lothc decodes straight into a
 validated pydantic or msgspec type.
 
 ## Performance
 
-lothc's own [transport](networking.md#transport) runs async `get(into=Struct)` at about
-**2.2x bare pyreqwest**, validation included.
-
-![HTTP client throughput race — lothc finishes first, at more than twice pyreqwest's throughput, and other libraries take much longer](assets/perf-race.svg){: .perf-race-img }
+![HTTP client throughput race — lothc finishes first, and other libraries take much longer](assets/perf-race.svg){: .perf-race-img }
 
 See [Benchmarks](benchmarks.md) for the full numbers.
 

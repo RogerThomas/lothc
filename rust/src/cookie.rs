@@ -8,8 +8,7 @@
 //! cookies a redirect response sets apply to the next hop. A request with a `Cookie` of its own
 //! (a header, or a default header) gets none from the jar.
 //!
-//! The jar is a pool's, so it lives as long as one entry of the client, as pyreqwest's client is
-//! rebuilt, jar and all, on each entry.
+//! The jar is a pool's, so it lives as long as one entry of the client.
 use std::sync::{Arc, PoisonError, RwLock};
 
 use bytes::Bytes;

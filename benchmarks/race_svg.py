@@ -43,7 +43,6 @@ _lib_colors = {
     "httpx": "#2a78d6",
     "httpx_h2": "#2a78d6",
     "httpx2": "#1baf7a",
-    "pyreqwest": "#4a3aa7",
     "aiohttp": "#e87ba4",
     "niquests": "#eb6834",
     "aiosonic": "#eda100",

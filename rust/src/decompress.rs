@@ -31,8 +31,7 @@ use crate::error::Failure;
 /// tower-http's `WrapBody::INTERNAL_BUF_CAPACITY`: the output each read gets.
 const READ_CAPACITY: usize = 4096;
 
-/// tower-http's `AcceptEncoding::to_header_value` with all four codings on, as pyreqwest
-/// enables them.
+/// tower-http's `AcceptEncoding::to_header_value` with all four codings on.
 pub(crate) fn accept_encoding() -> HeaderValue {
     HeaderValue::from_static("zstd,gzip,deflate,br")
 }

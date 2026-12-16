@@ -1,11 +1,11 @@
-//! The wire request, built exactly as pyreqwest 0.15 has reqwest 0.13 build it, so lothc puts the
-//! same bytes on the wire as they do. The order of operations is theirs:
+//! The wire request, built exactly as reqwest 0.13 builds it, so lothc puts the same bytes on the
+//! wire as it does. The order of operations is reqwest's:
 //!
 //! 1. the URL: `base_url.join(path)` (RFC 3986, the `url` crate), else `Url::parse(path)`, then
 //!    any `user:pass@` taken out of it as a basic-auth header (reqwest's `RequestBuilder::new`);
 //! 2. the query: appended through `Url::query_pairs_mut` (reqwest's `.query()`, which drops a
 //!    `?` left empty), values written as serde_urlencoded writes them;
-//! 3. headers, in pyreqwest's two maps: the client's `default_headers` and the request's own.
+//! 3. headers, in two maps: the client's `default_headers` and the request's own.
 //!    Setting a header on the request (auth first, then `headers=`) removes it from the defaults,
 //!    and the request's headers are appended to reqwest's own (which only a URL's userinfo, a
 //!    `data=` body's content type, or a `form=` body's content type and length put there):
@@ -25,9 +25,9 @@
 //! `host`, as reqwest's redirect layer copies them, and gets its own of both, and its own request
 //! target.
 //!
-//! `prepare` is `stage` (what pyreqwest's builder does, through step 4's `json=` content type),
-//! then `finish` (what reqwest does while sending). A request `lothc.testing` mocks stops between
-//! the two (`mock.rs`), where pyreqwest's mock middleware sees one.
+//! `prepare` is `stage` (building the request, through step 4's `json=` content type), then
+//! `finish` (what reqwest does while sending). A request `lothc.testing` mocks stops between the
+//! two (`mock.rs`).
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -60,7 +60,7 @@ use crate::response::Glue;
 pub(crate) const BODY_RAW: u8 = 0;
 /// `body` is a model's or Struct's JSON, already encoded: content type set like `headers=`.
 pub(crate) const BODY_ENCODED_JSON: u8 = 1;
-/// `body` is a `dict`/`list` to serialize here (pyreqwest's `body_json`).
+/// `body` is a `dict`/`list` to serialize here (`json.rs`).
 pub(crate) const BODY_JSON: u8 = 2;
 /// `body` is `data=` (a `dict`, or `(name, value)` pairs) to urlencode (reqwest's `.form()`).
 pub(crate) const BODY_FORM: u8 = 3;
@@ -71,10 +71,10 @@ pub(crate) const BODY_MULTIPART: u8 = 4;
 const MAX_HEADERS: usize = 8192;
 
 /// Requests' deadlines as reqwest's timer sets them. A request's total `timeout` arrives as the
-/// `Duration` pyo3 makes of a `timedelta`, as pyreqwest's builder takes it. tokio rounds each
-/// deadline up to the end of its millisecond, counted from when its clock started, so a zero or
-/// sub-millisecond timeout still leaves an exchange until that millisecond ends: on pyreqwest a
-/// `timeout=0` request to a quick server usually succeeds, and to a slower one always times out.
+/// `Duration` pyo3 makes of a `timedelta`. tokio rounds each deadline up to the end of its
+/// millisecond, counted from when its clock started, so a zero or sub-millisecond timeout still
+/// leaves an exchange until that millisecond ends: a `timeout=0` request to a quick server usually
+/// succeeds, and to a slower one always times out.
 #[derive(Clone, Copy)]
 pub(crate) struct DeadlineClock {
     epoch: Instant,
@@ -141,13 +141,12 @@ pub(crate) fn server_name(url: &Url) -> Result<ServerName<'static>, String> {
 }
 
 /// Headers a verb sets itself, each dropped from the defaults first: `before` ahead of the auth
-/// and `headers=` (`sse()`'s `accept`), appended as pyreqwest's `.header()` does; `after` behind
-/// them (its `last-event-id`), replacing a same-named `headers=` value as `.headers()` does.
-/// `overrides` are a `request_hook=`'s, set on the request once it's built, as the pyreqwest
-/// transport sets them on its built request (`HeaderMap::insert`): a header of the same name is
-/// replaced where it stands, wherever it came from, and any other is appended. They're a `dict`,
-/// or a callable returning one, called only once the request has been built (`stage`), so a
-/// request that can't be built never enters the hook, as on pyreqwest.
+/// and `headers=` (`sse()`'s `accept`), appended (`set_header`); `after` behind them (its
+/// `last-event-id`), replacing a same-named `headers=` value. `overrides` are a
+/// `request_hook=`'s, set on the request once it's built (`HeaderMap::insert`): a header of the
+/// same name is replaced where it stands, wherever it came from, and any other is appended.
+/// They're a `dict`, or a callable returning one, called only once the request has been built
+/// (`stage`), so a request that can't be built never enters the hook.
 #[derive(Default)]
 pub(crate) struct VerbHeaders {
     pub(crate) before: Option<(HeaderName, HeaderValue)>,
@@ -174,7 +173,7 @@ impl VerbHeaders {
 }
 
 /// `overrides` (`VerbHeaders`) set on `headers`, calling them first if they're a callable; a bad
-/// name or value is refused with the `ValueError` pyreqwest's `HeaderMap` raises for it.
+/// name or value is refused with a `ValueError`.
 fn set_overrides(py: Python<'_>, headers: &mut HeaderMap, overrides: &Py<PyAny>) -> PyResult<()> {
     let overrides = overrides.bind(py);
     let resolved = if overrides.is_callable() { overrides.call0()? } else { overrides.clone() };
@@ -189,7 +188,7 @@ fn set_overrides(py: Python<'_>, headers: &mut HeaderMap, overrides: &Py<PyAny>)
     Ok(())
 }
 
-/// A request built as far as pyreqwest's middleware sees one (`ClientConfig::stage`), which is
+/// A request built but not yet sent (`ClientConfig::stage`), which is
 /// where `lothc.testing`'s mocker takes over (`mock.rs`): steps 1-3 above and a `json=` body's
 /// content type, before anything reqwest checks or adds while sending it (`finish`).
 pub(crate) struct Staged {
@@ -199,8 +198,8 @@ pub(crate) struct Staged {
     body: RequestBody,
     /// The copy reqwest's redirect layer keeps of the body (`copyable`).
     copy: Option<Bytes>,
-    /// The body as pyreqwest's middleware shows it, when `stage` was asked to keep it: a raw or
-    /// JSON body's bytes, but none for `data=` or `form=`, which pyreqwest hands reqwest unseen.
+    /// The body a mock sees, when `stage` was asked to keep it: a raw or JSON body's bytes, but
+    /// none for `data=` or `form=`, which are encoded only while sending.
     pub(crate) seen_body: Option<Bytes>,
 }
 
@@ -219,7 +218,7 @@ pub(crate) struct Prepared {
 /// A client's request-building settings, fixed when it is opened.
 pub(crate) struct ClientConfig {
     base_url: Option<Url>,
-    /// pyreqwest's per-client `default_headers` (lothc's `default_headers=`).
+    /// The client's `default_headers=`.
     default_headers: Option<HeaderMap>,
     /// reqwest's own client defaults: `accept: */*`, then the user agent.
     client_headers: HeaderMap,
@@ -267,7 +266,7 @@ pub(crate) fn as_h2(request: &mut Request<RequestBody>) {
 }
 
 enum QueryFailure {
-    /// A value pyreqwest's extraction refuses: a `ValueError` naming it.
+    /// A value extraction refuses: a `ValueError` naming it.
     Invalid(PyErr),
     /// A sequence where serde_urlencoded wants a scalar: reqwest's builder error.
     Unsupported,
@@ -288,7 +287,7 @@ enum Scalar<'a, 'py> {
     Float(f64),
 }
 
-/// A query value as pyreqwest's `QueryVal` extracts one: `bool`, then an `i64`, then an `f64`,
+/// A query value as extracted: `bool`, then an `i64`, then an `f64`,
 /// then `str`, except that an `int` beyond i64 goes out as its digits, not a float, as
 /// `_exact_query_value` (`_encode.py`) makes it. The common types are checked directly
 /// first; the fallbacks are pyo3's own extractions, so `__index__`/`__float__` objects behave as
@@ -331,9 +330,8 @@ fn append_scalar<T: Target>(serializer: &mut Serializer<'_, T>, name: &str, valu
     Ok(())
 }
 
-/// One `(name, value)` pair. A sequence of scalars is pyreqwest's `QueryValue::Array`, which
-/// extracts fine and then fails in serde_urlencoded; anything else is refused at extraction, with
-/// pyreqwest's message (`context` is "query" or "form").
+/// One `(name, value)` pair. A sequence of scalars extracts fine and then fails in
+/// serde_urlencoded; anything else is refused at extraction (`context` is "query" or "form").
 fn append_query_value<T: Target>(
     serializer: &mut Serializer<'_, T>,
     name: &str,
@@ -425,7 +423,7 @@ fn too_many_headers<E>(_error: E) -> PyErr {
     PyValueError::new_err("too many headers")
 }
 
-/// A `dict` of headers as pyreqwest's `HeaderMap` extracts one: every pair appended, so two keys
+/// A `dict` of headers as a `HeaderMap`: every pair appended, so two keys
 /// differing only in case both go out.
 pub(crate) fn header_map(headers: &Bound<'_, PyAny>) -> PyResult<HeaderMap> {
     let dict = headers.cast::<PyDict>().map_err(|_| PyTypeError::new_err("headers must be a dict of str to str"))?;
@@ -446,7 +444,7 @@ fn extend_headers(dst: &mut HeaderMap, src: HeaderMap) -> PyResult<()> {
     Ok(())
 }
 
-/// pyreqwest's `RequestBuilderHeaders::header`/`headers`: setting a name drops it from the
+/// Setting a header on the request drops its name from the
 /// defaults (`remove_entry_mult`, a swap-remove, which is why order shifts).
 fn remove_default(defaults: &mut Option<HeaderMap>, name: &HeaderName) -> PyResult<()> {
     if let Some(defaults) = defaults {
@@ -457,8 +455,7 @@ fn remove_default(defaults: &mut Option<HeaderMap>, name: &HeaderName) -> PyResu
     Ok(())
 }
 
-/// pyreqwest's `RequestBuilderHeaders::header`: drop `name` from the defaults, then append it to
-/// the request's own headers.
+/// Drop `name` from the defaults, then append it to the request's own headers.
 fn set_header(defaults: &mut Option<HeaderMap>, own: &mut Option<HeaderMap>, name: HeaderName, value: HeaderValue) -> PyResult<()> {
     remove_default(defaults, &name)?;
     match own {
@@ -487,7 +484,7 @@ fn set_request_headers(defaults: &mut Option<HeaderMap>, own: &mut Option<Header
     }
 }
 
-/// reqwest's (and pyreqwest's) `basic_auth`: `user:` then the password if there is one.
+/// reqwest's `basic_auth`: `user:` then the password if there is one.
 fn basic_auth(username: &str, password: Option<&str>) -> PyResult<HeaderValue> {
     let mut buf = b"Basic ".to_vec();
     {
@@ -634,8 +631,8 @@ impl ClientConfig {
     }
 
     /// Everything about a request but the connection, with the headers a verb sets itself
-    /// (`VerbHeaders`). Fails before any I/O: a `ValueError` for what pyreqwest rejects while
-    /// building (an unparseable URL, an invalid header or query value), `HTTPTransportError` for
+    /// (`VerbHeaders`). Fails before any I/O: a `ValueError` for what can't be
+    /// built (an unparseable URL, an invalid header or query value), `HTTPTransportError` for
     /// what reqwest rejects when sending (a scheme other than http(s), plain http under
     /// `https_only`, a sequence as a query value).
     #[allow(clippy::too_many_arguments)]
@@ -656,8 +653,8 @@ impl ClientConfig {
         self.finish(py, glue, staged)
     }
 
-    /// The request as pyreqwest's builder makes it, failing as its `build()` does (everything
-    /// `prepare` raises but the scheme checks, which reqwest makes while sending); with
+    /// The request as built before sending, failing with everything `prepare` raises but the
+    /// scheme checks, which reqwest makes while sending; with
     /// `keep_seen`, keeping the body a mock sees.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn stage(
@@ -763,7 +760,7 @@ impl ClientConfig {
 
     /// Steps 1 and 2: the URL, the basic-auth header its `user:pass@` became (if any), and
     /// whether `query` held a value reqwest's builder refuses (raised by `stage` only after the
-    /// headers, as pyreqwest raises it).
+    /// headers).
     fn staged_url(&self, path: &str, query: Option<&Bound<'_, PyAny>>) -> PyResult<(Url, Option<HeaderValue>, bool)> {
         let mut url = self.url(path)?;
         let userinfo = authority_auth(&mut url)?;

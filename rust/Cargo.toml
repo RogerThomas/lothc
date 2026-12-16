@@ -8,12 +8,11 @@ publish = false
 name = "_core"
 crate-type = ["cdylib"]
 
-# Same pins as pyreqwest 0.15.0 where it has them.
 [dependencies]
 pyo3 = { version = "=0.29.3", features = ["extension-module"] }
 hyper = { version = "=1.12.0", features = ["client", "http1", "http2"] }
 # HTTP/2 as hyper runs it, for `http2=True`; named here only to read an `h2::Error` (its reason,
-# who sent it) the way reqwest and pyreqwest classify one.
+# who sent it) the way reqwest classifies one.
 h2 = "=0.4.20"
 http = "=1.5.0"
 http-body-util = "=0.1.5"
@@ -30,8 +29,8 @@ rustls-pki-types = "=1.15.1"
 # URL joining and serialization exactly as reqwest's (`Url::join`, `query_pairs_mut`).
 url = "=2.5.8"
 percent-encoding = "=2.3.2"
-# `json=` dicts/lists serialized the way pyreqwest's `body_json` does: pythonize's `depythonize`
-# into a `serde_json::Value` (sorted keys), then serde_json's own number formatting.
+# `json=` dicts/lists serialized through pythonize's `depythonize` into a `serde_json::Value`
+# (sorted keys), then serde_json's own number formatting.
 pythonize = "=0.29.0"
 serde_json = "=1.0.152"
 # `json.rs` drives serde_json's serializer itself; the version serde_json already resolves to.
@@ -39,7 +38,7 @@ serde = "=1.0.229"
 # Basic auth from a URL's userinfo, encoded as reqwest does.
 base64 = "=0.23.1"
 # Response decompression with the codecs reqwest's gzip/deflate/brotli/zstd features use (through
-# tower-http and async-compression); their own dependencies are pinned in Cargo.lock to pyreqwest's.
+# tower-http and async-compression); their own dependencies are pinned in Cargo.lock.
 compression-codecs = { version = "=0.4.45", default-features = false, features = ["gzip", "zlib", "brotli", "zstd"] }
 compression-core = "=0.4.33"
 # Which proxy a request takes, as reqwest picks it: hyper-util's `Matcher` (the proxy environment
@@ -47,15 +46,14 @@ compression-core = "=0.4.33"
 hyper-util = { version = "=0.1.21", default-features = false, features = ["client-proxy"] }
 # A CONNECT response, parsed as hyper-util's tunnel parses it.
 httparse = "=1.10.1"
-# `form=` part types as reqwest's multipart sets them: `mime` parses one (pyreqwest's `MimeType`),
+# `form=` part types as reqwest's multipart sets them: `mime` parses one,
 # `mime_guess` guesses a file's from its extension (`Part::file`), without the reverse mappings,
 # as reqwest depends on it.
 mime = "=0.3.17"
 mime_guess = { version = "=2.0.5", default-features = false }
 # `cookie_store=True`'s jar as reqwest's `cookies` feature keeps it (`cookie::Jar`): the `cookie`
-# crate parses each `Set-Cookie`, and `cookie_store` decides what's kept and sent, with the
-# features pyreqwest's own dependency on it adds (`preserve_order`: a `Cookie` header lists a
-# request's cookies in the order the jar stored them).
+# crate parses each `Set-Cookie`, and `cookie_store` decides what's kept and sent, with
+# `preserve_order` (a `Cookie` header lists a request's cookies in the order the jar stored them).
 cookie = "=0.18.2"
 cookie_store = { version = "=0.22.1", features = ["preserve_order"] }
 # Sockets set up as hyper-util's `HttpConnector` sets them up (keepalive, a local address bind),

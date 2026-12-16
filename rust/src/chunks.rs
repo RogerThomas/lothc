@@ -1,6 +1,6 @@
 //! A `form=` file part streamed from Python (`_ChunkStream`, `_AsyncChunkStream`: see
 //! `lothc/_form.py`), pulled a chunk at a time as hyper writes the body, as reqwest polls
-//! pyreqwest's `BodyStream` for a `Part::stream`:
+//! a `Part::stream`'s body:
 //!
 //! - from an iterator with `next()`, on the thread driving the request (an async pool's loop
 //!   thread, or a sync request's own, attached to Python for each pull);
@@ -9,7 +9,7 @@
 //!   the loop is never blocked waiting for a chunk.
 //!
 //! An exception a pull raises fails the body with it as the `io::Error`'s inner error, which the
-//! request then raises as it was (`Failure::of_hyper`), as pyreqwest re-raises it.
+//! request then raises as it was (`Failure::of_hyper`).
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};

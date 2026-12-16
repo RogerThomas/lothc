@@ -1,16 +1,14 @@
-//! A multipart `form=` body, built as pyreqwest 0.15's `FormBuilder` has reqwest 0.13.5's
-//! `multipart::Form` build it (`async_impl/multipart.rs`). lothc's `_form_parts` describes the
-//! parts in Python (`_Form`); each becomes a reqwest `Part` here, in order, as pyreqwest's
-//! builder makes them:
+//! A multipart `form=` body, built as reqwest 0.13.5's `multipart::Form` builds it
+//! (`async_impl/multipart.rs`). lothc's `_form_parts` describes the parts in Python (`_Form`);
+//! each becomes a reqwest `Part` here, in order:
 //!
 //! - `Part::text`, `Part::bytes`, `Part::file`, which opens the file now (its errors are pyo3's
-//!   `OSError`s, as pyreqwest raises them) and takes the path's file name and `mime_guess`'s type
+//!   `OSError`s) and takes the path's file name and `mime_guess`'s type
 //!   for its extension (`application/octet-stream` if none), or `Part::stream`, a streamed part
 //!   (`chunks.rs`), whose length is unknown;
-//! - then its `file_name`, and its `mime`, parsed by `mime` as pyreqwest's `MimeType` parses it
-//!   (a `ValueError` with its message);
-//! - each part's headers as reqwest's `PercentEncoding::PathSegment` (pyreqwest's default, which
-//!   lothc never changes) encodes them (`encode_headers`);
+//! - then its `file_name`, and its `mime`, parsed by `mime` (a `ValueError` with its message);
+//! - each part's headers as reqwest's `PercentEncoding::PathSegment` (its default) encodes them
+//!   (`encode_headers`);
 //! - the body as `Form::into_stream` lays it out, and its length as `compute_length` counts it:
 //!   known (so sent as `Content-Length`) unless the form has a streamed part, or a file whose
 //!   metadata couldn't be read. Without one, the body goes out chunked, each piece of reqwest's
@@ -113,7 +111,7 @@ impl Part {
     }
 }
 
-/// pyreqwest's `MimeType` extraction of a `str`, then reqwest's `mime_str`.
+/// A `str` part type, parsed as reqwest's `mime_str` parses it.
 fn parse_mime(mime: &Bound<'_, PyAny>) -> PyResult<Mime> {
     Mime::from_str(mime.extract::<&str>()?).map_err(|e| PyValueError::new_err(e.to_string()))
 }
@@ -122,10 +120,8 @@ fn part_name(part: &Bound<'_, PyAny>) -> PyResult<String> {
     part.getattr(intern!(part.py(), "name"))?.extract()
 }
 
-/// One described part as pyreqwest builds it: a text part through `FormBuilder.text(name,
-/// value)`, which extracts the name first; any other through `PartBuilder.from_bytes`,
-/// `from_stream` or `from_file`, then `file_name`, `mime` and `FormBuilder.part(name, part)`, in
-/// that order. `wake` is an async pool's own, for a part streamed from an async iterable.
+/// One described part: a text part's name, then its value; any other's bytes, stream or file,
+/// then its `file_name`, `mime` and name, in that order. `wake` is an async pool's own, for a part streamed from an async iterable.
 fn build_part(part: &Bound<'_, PyAny>, wake: Option<&Py<PyAny>>) -> PyResult<(String, Part)> {
     let py = part.py();
     let content = part.getattr(intern!(py, "content"))?;

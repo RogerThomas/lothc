@@ -17,8 +17,8 @@
 //! deadline covers Python's connect, a proxy's handshake and TLS's (driven by its first request),
 //! and a request's read deadline is fixed until its head arrives, then re-armed lazily from the
 //! last time its socket was read (`Conn::last_read`) when it fires. A streamed body read ahead
-//! into a full channel isn't read, so a consumer slower than `read_timeout` times out, as
-//! pyreqwest's does once its body reader's buffer fills.
+//! into a full channel isn't read, so a consumer slower than `read_timeout` times out once the
+//! channel fills.
 //!
 //! Connections are pooled per origin (scheme, host, port), opened on demand when requests queue
 //! up, and replaced when one dies. A free connection is looked at (`has_input`) before it takes
@@ -53,8 +53,7 @@
 //! leaves `run` to grant it to the next request waiting.
 //!
 //! `close()` fails every request still pending with the `RuntimeError` a request after it raises,
-//! as pyreqwest's does, except a stream whose head has arrived: its body outlives the client, as
-//! on pyreqwest, under its deadline, and its connection is closed (never pooled) once the body
+//! except a stream whose head has arrived: its body outlives the client, under its deadline, and its connection is closed (never pooled) once the body
 //! ends or the stream is closed.
 //!
 //! With `http2=True`, a connection over TLS runs its handshake to the end before taking a request,
@@ -179,8 +178,7 @@ struct Meta {
 }
 
 impl Meta {
-    /// A stream whose head has arrived, not given up on: as on pyreqwest, its body outlives the
-    /// client.
+    /// A stream whose head has arrived, not given up on: its body outlives the client.
     fn reads_on(&self) -> bool {
         !self.cancelled && self.stream.as_ref().is_some_and(|stream| stream.head)
     }
@@ -1973,8 +1971,7 @@ impl PoolState {
     }
 
     /// Fail everything still pending and drop every connection and the timer, except what the
-    /// streams that read on (`Meta::reads_on`) still need: as on pyreqwest, each one's body
-    /// outlives the client, its deadline included, and its connection is closed, never pooled,
+    /// streams that read on (`Meta::reads_on`) still need: each one's body outlives the client, its deadline included, and its connection is closed, never pooled,
     /// once the body ends or the stream is closed.
     fn close(&mut self, py: Python<'_>) -> PyResult<()> {
         self.is_closed = true;
@@ -2093,7 +2090,7 @@ impl Pool {
         close_conn: Py<PyAny>,
     ) -> PyResult<Self> {
         // The client's `timeout` is only converted, so that a bad one fails on entry with pyo3's
-        // own message, as on pyreqwest's builder: each request carries its own timeout.
+        // own message: each request carries its own timeout.
         let _ = timeout;
         let max_connections = checked_max_connections(max_connections)?;
         let exec = LocalPool::new();

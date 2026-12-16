@@ -17,7 +17,7 @@
 //! - `h2conn`: HTTP/2 for an async pool with `http2=True`, as hyper runs it for reqwest;
 //! - `pool`/`sync_pool`: connection pooling, timeouts and cancellation;
 //! - `idle`: when an idle connection may be reused, as reqwest's pool decides it;
-//! - `limit`: `max_connections`/`pool_timeout`, the slots pyreqwest gives a client's requests;
+//! - `limit`: `max_connections`/`pool_timeout`, the slots a client's requests take;
 //! - `proxy`: which proxy a request goes through, and the proxy handshakes, as reqwest's;
 //! - `redirect`: following redirects, as reqwest's default policy does;
 //! - `cookie`: `cookie_store=True`'s cookie jar, as reqwest's;

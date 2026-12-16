@@ -121,8 +121,8 @@ async with HTTPClient(
 
 ## Transport
 
-lothc sends every request through its own Rust transport, on Linux, macOS and Windows: about 2x
-pyreqwest's throughput on `get(into=Struct)`; see [Benchmarks](benchmarks.md).
+lothc sends every request through its own Rust transport, on Linux, macOS and Windows; see
+[Benchmarks](benchmarks.md) for its throughput.
 
 `HTTPClient` runs on the event loop that opened it, which needs `add_reader` (asyncio's default
 loops and uvloop have it) or, on Windows, to be asyncio's `ProactorEventLoop` (the default). On

@@ -49,20 +49,15 @@ asyncio.run(main())
 
 ## Why?
 
-[pyreqwest](https://github.com/MarkusSintonen/pyreqwest) is a genuinely great Rust-backed HTTP
-client, and the inspiration for lothc. Its API is a builder (`client.get(url).build()` before you
-can `.send()`), so lothc has the `requests`/`httpx` call shape, on its own Rust transport that
-sends what reqwest sends, faster still.
-
 Where other clients' `.json()` returns an unvalidated `dict`, lothc decodes straight into a
 validated pydantic or msgspec type.
 
 ## Fast
 
-lothc runs async `get(into=Struct)` at about **2.2x bare pyreqwest** under load: 97,501 requests a
-second, each decoded into a validated msgspec `Struct`.
+lothc runs async `get(into=Struct)` at 97,501 requests a second under load, each decoded into a
+validated msgspec `Struct`.
 
-![HTTP client throughput race — lothc finishes first, at more than twice pyreqwest's throughput, and other libraries take much longer](https://raw.githubusercontent.com/RogerThomas/lothc/main/assets/perf-race.svg)
+![HTTP client throughput race — lothc finishes first, and other libraries take much longer](https://raw.githubusercontent.com/RogerThomas/lothc/main/assets/perf-race.svg)
 
 50,000 requests at concurrency 100 on an AWS `c8a.xlarge`, validation included.
 [Full numbers](https://rogerthomas.github.io/lothc/benchmarks/).

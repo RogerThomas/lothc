@@ -1,19 +1,18 @@
-//! `max_connections`/`pool_timeout`, as pyreqwest 0.15 implements them (reqwest 0.13 and
-//! hyper-util have no such limit; `ConnectionLimiter` in pyreqwest's `client/internal`):
+//! `max_connections`/`pool_timeout` (reqwest 0.13 and hyper-util have no such limit):
 //!
 //! - a semaphore of `max_connections` slots over the client's requests, all origins together,
 //!   not its connections: idle connections don't count, and neither does a background connect;
-//! - a request takes a slot before anything is sent (pyreqwest's `Spawner::limit_connections`),
+//! - a request takes a slot before anything is sent,
 //!   holds it through every redirect hop, and gives it back once its body has been read (a
 //!   stream's once its body ends, fails or is closed). A retry or a re-authenticated request is
 //!   a new request, taking a slot of its own;
 //! - requests get the slots in the order they asked (tokio's semaphore is fair);
 //! - a request waits at most `pool_timeout`, and never past its own timeout (the shorter one
-//!   wins), then fails with `HTTPTimeoutError` (pyreqwest's `PoolTimeoutError`). Waiting counts
+//!   wins), then fails with `HTTPTimeoutError`. Waiting counts
 //!   against its timeout, which runs from when the request started;
 //! - `pool_timeout` without `max_connections` does nothing;
 //! - closing the client fails every waiting request with the `RuntimeError` a request after it
-//!   raises (pyreqwest's `ClientClosedError`).
+//!   raises.
 //!
 //! The async pool keeps its waiting requests in `Permits` (single-threaded, on the loop), the
 //! sync pool its waiting threads in `SyncLimiter`.
@@ -29,7 +28,7 @@ use pyo3::PyResult;
 use crate::error::Failure;
 use crate::request::DeadlineClock;
 
-/// `max_connections` as pyreqwest's builder takes it: at least one (`ValueError` otherwise), and
+/// `max_connections`, checked: at least one (`ValueError` otherwise), and
 /// no more than tokio's semaphore can hold, past which its `Semaphore::new` panics on entry,
 /// which pyo3 raises as `PanicException`.
 pub(crate) fn checked_max_connections(max_connections: Option<usize>) -> PyResult<Option<usize>> {

@@ -305,8 +305,8 @@ impl ServerCertVerifier for AcceptAnyCert {
     }
 }
 
-/// `min_tls_version`/`max_tls_version` as pyreqwest parses them (`parse_tls_version`, same
-/// message), ranked so they compare like reqwest's `tls::Version`.
+/// `min_tls_version`/`max_tls_version` parsed, ranked so they compare like reqwest's
+/// `tls::Version`.
 fn tls_version_rank(version: &str) -> PyResult<u8> {
     match version {
         "TLSv1.0" => Ok(0),
@@ -351,8 +351,7 @@ fn protocol_versions(min: Option<u8>, max: Option<u8>) -> PyResult<Vec<&'static 
 
 /// The cert chain and key in an `identity_pem`, parsed as reqwest's `Identity::from_pem` parses
 /// them: every certificate in order, the last private key (PKCS#8, PKCS#1 or SEC1), and any other
-/// PEM section is an error. Its messages are reqwest's; pyreqwest's `ValueError` says only
-/// "builder error", which ours starts with.
+/// PEM section is an error. Its messages are reqwest's, after "builder error".
 fn parse_identity_pem(pem: &[u8]) -> PyResult<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
     let invalid = |message: &str| PyValueError::new_err(format!("builder error: {message}"));
     let mut reader = io::Cursor::new(pem);
@@ -375,8 +374,8 @@ fn parse_identity_pem(pem: &[u8]) -> PyResult<(Vec<CertificateDer<'static>>, Pri
 
 /// The client's TLS settings. The rustls config is only built on the first HTTPS connection (an
 /// http-only client never loads the trust store), but everything that can be wrong with them is
-/// checked at construction, in the order pyreqwest's builder checks it, so a bad one fails when
-/// the client is opened, as it does with pyreqwest, even on a client that only ever speaks HTTP.
+/// checked at construction, so a bad one fails when the client is opened, even on a client that
+/// only ever speaks HTTP.
 pub(crate) struct TlsSettings {
     roots: Vec<CertificateDer<'static>>,
     danger_accept_invalid_certs: bool,

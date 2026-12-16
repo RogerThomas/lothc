@@ -1,12 +1,11 @@
 //! `lothc.testing`'s way into the transport. While its mocker is active it installs a hook
-//! (`set_mock_hook`), and each request a pool would send stops where pyreqwest's mock middleware
-//! sees one (`ClientConfig::stage`): built from the call by the same code as any other request,
+//! (`set_mock_hook`), and each request a pool would send stops once staged
+//! (`ClientConfig::stage`): built from the call by the same code as any other request,
 //! but before reqwest's sending adds anything. The pool hands it to the hook as an `Intercepted`
 //! (`pool.rs`, `sync_pool.rs`), which the hook either answers from the mock's rules (its
 //! response then goes through the pool's own response path, `Glue::outcome`) or sends on for
-//! real, as pyreqwest's middleware falls through to the network. A mocked answer uses nothing
-//! else of the pool: no connection, `max_connections` slot, timeout, redirect, cookie jar or
-//! decompression, as on pyreqwest, whose mock answers before reqwest has the request.
+//! real. A mocked answer uses nothing else of the pool: no connection, `max_connections` slot,
+//! timeout, redirect, cookie jar or decompression.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -139,7 +138,7 @@ impl Core {
     }
 
     /// Its headers as `(name, value)` pairs, in order; a value that isn't visible ASCII is a
-    /// `ValueError`, as reading one from pyreqwest's `HeaderMap` is.
+    /// `ValueError`.
     pub(crate) fn headers<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let list = PyList::empty(py);
         for (name, value) in &self.headers {

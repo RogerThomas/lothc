@@ -201,7 +201,7 @@ impl Glue {
         })
     }
 
-    /// A response's `http_version`, as pyreqwest writes it; HTTP/1.1, the common one, is one
+    /// A response's `http_version`; HTTP/1.1, the common one, is one
     /// comparison.
     fn version(&self, version: Version) -> &Py<PyString> {
         if version == Version::HTTP_11 {
@@ -351,7 +351,7 @@ impl Glue {
             Some(header_type) => match self.parse_typed_headers.bind(py).call1((&headers, header_type.bind(py))) {
                 Ok(typed_headers) => typed_headers,
                 Err(error) => {
-                    // As on pyreqwest, which never reads a `head`/`options` body: none to carry.
+                    // A `head`/`options` body is never read: none to carry.
                     let body = if exchange.headers_only { PyBytes::new(py, b"") } else { body };
                     return Err(self.decode_failure(py, error, head.status, &body, &request_info, &headers));
                 }

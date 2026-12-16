@@ -1,7 +1,6 @@
 //! A response body read as it arrives, for the streaming verbs (`stream_get`/`stream_post`,
-//! `download`, `sse`) on both pools: hyper's frames in, chunks out, as pyreqwest's body reader
-//! hands them over with `streamed_read_buffer_limit(1)` (every non-empty chunk as soon as it
-//! arrives, never withheld to fill a buffer). A compressed body is decoded as it arrives, in
+//! `download`, `sse`) on both pools: hyper's frames in, chunks out, every non-empty chunk as
+//! soon as it arrives, never withheld to fill a buffer. A compressed body is decoded as it arrives, in
 //! tower-http's pieces (`decompress.rs`).
 //!
 //! Backpressure is hyper's own: its body channel holds one chunk, and its connection reads the
@@ -22,8 +21,7 @@ use hyper::body::{Body, Incoming};
 use crate::decompress::{self, Decoder};
 use crate::error::Failure;
 
-/// How many chunks the async pump reads ahead of its consumer, as pyreqwest's body reader's
-/// channel holds two.
+/// How many chunks the async pump reads ahead of its consumer.
 const READ_AHEAD: usize = 2;
 
 /// A streamed response body, decoded as it arrives when its `Content-Encoding` is one reqwest

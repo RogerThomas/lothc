@@ -1,4 +1,4 @@
-//! HTTP/2 for an async `Pool` with `http2=True`, as reqwest runs it under pyreqwest: hyper's own
+//! HTTP/2 for an async `Pool` with `http2=True`, as reqwest runs it: hyper's own
 //! `client::conn::http2` over a connection whose TLS handshake chose `h2` (ALPN), with hyper's
 //! default settings, its tasks spawned on the pool's single-thread executor (`LocalExec`), so it
 //! all runs on the loop's thread, as HTTP/1.1 does.

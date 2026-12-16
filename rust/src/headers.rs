@@ -19,7 +19,7 @@ impl RawHeaders {
 impl RawHeaders {
     /// Every `(name, value)` in arrival order, a repeated name once per value. Names are
     /// lowercase (the `http` crate's `HeaderName`); a value that isn't visible ASCII is a
-    /// `ValueError`, as reading one from pyreqwest's `HeaderMap` is.
+    /// `ValueError`.
     fn items<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let list = PyList::empty(py);
         for (name, value) in &self.map {

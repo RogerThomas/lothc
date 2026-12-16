@@ -1,8 +1,8 @@
-//! Following redirects as pyreqwest 0.15 has reqwest 0.13.5 do it: tower-http 0.6.11's
+//! Following redirects as reqwest 0.13.5 does it: tower-http 0.6.11's
 //! `FollowRedirect` (`follow_redirect/mod.rs`: which statuses it follows, the method and body each
 //! keeps, where `Location` points) under reqwest's `TowerRedirectPolicy` (`redirect.rs`: the limit,
 //! the schemes, `https_only`, the headers dropped across origins, `Referer`, which reqwest sends
-//! by default and pyreqwest never turns off).
+//! by default and lothc never turns off).
 //!
 //! In reqwest the redirect layer sits inside `Decompression` and outside the connection pool, so
 //! a hop's request is a copy of the previous one's headers as they left `Decompression`: reqwest's

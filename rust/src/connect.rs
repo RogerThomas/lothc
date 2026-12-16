@@ -61,7 +61,7 @@ pub(crate) struct ConnectSettings {
     pub(crate) read_timeout: Option<Duration>,
 }
 
-/// pyreqwest's `IpAddr::from_str` with its `ValueError`.
+/// `IpAddr::from_str`, its error a `ValueError`.
 fn parse_ip(text: &str) -> PyResult<IpAddr> {
     text.parse().map_err(|e: std::net::AddrParseError| PyValueError::new_err(e.to_string()))
 }
@@ -349,10 +349,9 @@ pub(crate) fn connect_error(error: &io::Error) -> Failure {
     }
 }
 
-/// A client's connection settings as Python hands them over, validated as pyreqwest's builder
-/// validates them: an address that isn't one is a `ValueError` with Rust's message, and each
-/// duration is converted from a `timedelta` as pyreqwest's are (a negative one is a
-/// `ValueError`).
+/// A client's connection settings as Python hands them over, validated: an address that isn't
+/// one is a `ValueError` with Rust's message, and each duration is converted from a `timedelta`
+/// (a negative one is a `ValueError`).
 #[pyclass(frozen, module = "lothc._core")]
 pub(crate) struct ConnectOptions {
     pub(crate) settings: Arc<ConnectSettings>,

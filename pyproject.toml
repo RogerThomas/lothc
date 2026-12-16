@@ -82,7 +82,6 @@ perf = [
     "httpx>=0.28.1",
     "httpx2>=2.12.0",
     "niquests>=3.21.0",
-    "pyreqwest>=0.13.0",
     "requests>=2.34.2",
     "types-requests>=2.33.0.20260712",
 ]
