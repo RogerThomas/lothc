@@ -7,6 +7,32 @@ messages; 0.0.17 to 0.0.19 were hand-written in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. Releases up to and including
 0.0.16 predate this file; see [GitHub Releases](https://github.com/RogerThomas/lothc/releases).
 
+## [0.5.0](https://github.com/RogerThomas/lothc/compare/0.4.1...0.5.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* drop the pyreqwest transport ([#102](https://github.com/RogerThomas/lothc/issues/102))
+
+### Features
+
+* drop the pyreqwest transport ([#102](https://github.com/RogerThomas/lothc/issues/102)) ([4600f87](https://github.com/RogerThomas/lothc/commit/4600f87ff993af5f8aa588e5df5baa4f95bb4a03))
+* HTTP/2 on the native transport for the async client ([#95](https://github.com/RogerThomas/lothc/issues/95)) ([9c4c856](https://github.com/RogerThomas/lothc/commit/9c4c856368fb817131fa7933c6344a1445526d19))
+* native transport on Windows ([#101](https://github.com/RogerThomas/lothc/issues/101)) ([676ac5b](https://github.com/RogerThomas/lothc/commit/676ac5b9c32a520b124921f9f819e6499eda7de2))
+
+
+### Performance Improvements
+
+* decode into=dict with msgspec when it's installed ([#94](https://github.com/RogerThomas/lothc/issues/94)) ([4175249](https://github.com/RogerThomas/lothc/commit/4175249cf08b3d252e05630bc7295e54f7e09a53))
+* direct json= writer, first exchange before the retry chain, one body copy ([#96](https://github.com/RogerThomas/lothc/issues/96)) ([4a40da3](https://github.com/RogerThomas/lothc/commit/4a40da3901ed33905300e79aefff90e21f7668ff))
+* train PGO on native HTTP/2 ([#99](https://github.com/RogerThomas/lothc/issues/99)) ([3e62023](https://github.com/RogerThomas/lothc/commit/3e620238d7766d16be1d55995fbd49a700d0960a))
+* win back HTTP/1 inlining lost to the HTTP/2 change ([#97](https://github.com/RogerThomas/lothc/issues/97)) ([4cff038](https://github.com/RogerThomas/lothc/commit/4cff038e9b1dd37fbc5b99f95057813140bf43a3))
+
+
+### Documentation
+
+* drop duplicate 0.4.1 changelog entry ([#92](https://github.com/RogerThomas/lothc/issues/92)) ([fc59329](https://github.com/RogerThomas/lothc/commit/fc59329231e63b28b0808612ea213e4ea96b64ee))
+
 ## [0.4.1](https://github.com/RogerThomas/lothc/compare/0.4.0...0.4.1) (2026-11-23)
 
 
