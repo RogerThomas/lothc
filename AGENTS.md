@@ -1,12 +1,12 @@
 # lothc — agent reference
 
-Typed HTTP client on its own Rust transport (`lothc._native`), on Linux, macOS and Windows.
+Typed HTTP client on its own Rust transport (`lothc._core`), on Linux, macOS and Windows.
 `HTTPClient` (async) / `SyncHTTPClient` (sync) — identical API, mirror methods 1:1 (drop `await`,
 `async with` → `with`, async iterators → sync iterators).
 
 ## Design rule: every public type is lothc's own
 
-lothc's public API (including `lothc.testing`) never hands a caller a `lothc._native` type to
+lothc's public API (including `lothc.testing`) never hands a caller a `lothc._core` type to
 construct or receive: every user-facing type is lothc's own (`Data`, `Params`, `Headers`,
 `CaseInsensitiveDict`, `TlsVersion`, `MockResponse`, `MockRequest`, ...), and nothing has a
 builder pattern.

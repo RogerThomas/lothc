@@ -20,22 +20,16 @@ each decoding the server's full response. Every other library returns a `dict`.
 | httpx2 | 3,247 | 3.2 | 308.0 | 30.75 | 31.01 | 3.59 |
 | aiosonic | 13,783 | 13.7 | 72.6 | 5.58 | 13.90 | 2.74 |
 | aiohttp | 21,653 | 21.6 | 46.2 | 3.44 | 8.12 | 2.54 |
-| pyreqwest | 43,370 | 43.2 | 23.0 | 2.28 | 2.56 | 1.76 |
 | lothc-pydantic | 56,738\* | 56.5 | 20.2 | 1.70 | 3.57 | 2.44 |
 | lothc | 71,356\* | 71.1 | 15.4 | 1.53 | 2.27 | 2.18 |
 | lothc-msgspec | 97,501\* | 97.1 | 11.2 | 1.11 | 1.80 | 1.97 |
 
 \* The PGO-optimised build that the published wheels ship, measured in a second run on the same
-machine, whose `pyreqwest` control matched this one within about 3%; within
-that run, PGO was about 5% faster than the plain build. The row's other columns are from this
-run's plain (non-PGO) build, which measured 88,778 / 64,760 / 49,745 req/s.
+machine; within that run, PGO was about 5% faster than the plain build. The row's other columns
+are from this run's plain (non-PGO) build, which measured 88,778 / 64,760 / 49,745 req/s.
 
 Sorted slowest to fastest (`x` = throughput relative to the slowest library, `httpx`, in this run).
 
-## Worth calling out
-
-`lothc-msgspec` does 2.2x bare `pyreqwest`'s throughput at half its CPU per request, while
-returning a validated `Struct`.
 Re-run it from a checkout with `task perf` (see [Development](development.md)).
 
 ## Sync sequential
@@ -52,16 +46,14 @@ server, plain (non-PGO) build:
 | niquests | 3,140 | 1.3 | 317.8 | 0.31 | 0.58 | 2.47 |
 | httpx | 4,009 | 1.6 | 249.4 | 0.24 | 0.50 | 2.01 |
 | httpx2 | 4,437 | 1.8 | 225.4 | 0.23 | 0.24 | 1.64 |
-| pyreqwest | 39,709 | 16.0 | 17.2 | 0.03 | 0.03 | 1.57 |
 | lothc-pydantic | 46,149 | 18.6 | 13.4 | 0.02 | 0.02 | 1.57 |
 | lothc | 47,456 | 19.2 | 12.8 | 0.02 | 0.02 | 1.57 |
 | lothc-msgspec | 56,720 | 22.9 | 9.4 | 0.02 | 0.02 | 1.57 |
 
-![Sync-sequential HTTP client throughput race — pyreqwest and lothc finish first, requests and niquests take much longer](assets/perf-race-sync.svg){: .perf-race-img }
+![Sync-sequential HTTP client throughput race — lothc finishes first, requests and niquests take much longer](assets/perf-race-sync.svg){: .perf-race-img }
 
 Without pooled concurrency to hide it, per-request Python overhead dominates far more starkly:
-every lothc and `pyreqwest` row is 9-23x faster than `httpx`/`httpx2`/`niquests`/`requests`,
-none of which have a Rust transport underneath them, and `lothc-msgspec` leads again at
-1.4x bare `pyreqwest`.
+every lothc row is 10-23x faster than `httpx`/`httpx2`/`niquests`/`requests`, none of which
+have a Rust transport underneath them.
 
 Re-run it with `task perf-single-call-sync`.

@@ -402,7 +402,7 @@ async def test_a_stream_with_an_error_status_is_still_a_response_error(
 
 
 async def test_a_decode_error_with_retries_on_carries_the_response(base_url: str) -> None:
-    # Retries (and re-authentication) send undecoded and finish in Python on the native transport.
+    # Retries (and re-authentication) send undecoded and finish in Python.
     async with HTTPClient(base_url=base_url, max_retries=1, backoff_base=0.001) as client:
         with pytest.raises(HTTPDecodeError) as exc_info:
             await client.get("json-literal", params={"value": '{"id": "x"}'}, into=Item)

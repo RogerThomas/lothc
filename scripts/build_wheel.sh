@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Builds one release wheel of lothc for one interpreter, PGO-optimised by the recipe
-# experiments/loop-transport/Dockerfile.pgo measured: an instrumented wheel, scripts/pgo_train.py
-# run on it, its profiles merged, then the wheel rebuilt from them. It runs on the platform the
-# wheel is for (natively, or in the manylinux/musllinux image on Linux), so training does too.
+# Builds one release wheel of lothc for one interpreter, PGO-optimised: an instrumented wheel,
+# scripts/pgo_train.py run on it, its profiles merged, then the wheel rebuilt from them. It runs
+# on the platform the wheel is for (directly, or in the manylinux/musllinux image on Linux), so
+# training does too.
 #
 #   scripts/build_wheel.sh <python> <out-dir> [maturin build args, e.g. --compatibility ...]
 #

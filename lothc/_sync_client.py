@@ -39,7 +39,7 @@ from ._settings import (
     _TransportSettings,
 )
 from ._sse import SSEEvent
-from ._transport_native import _SyncNativeTransport
+from ._transport import _SyncTransport
 from ._types import Form, Headers, JSONPayload, Params, SyncAuthProvider, TypedHeaders
 
 
@@ -59,7 +59,7 @@ class SyncHTTPClient:
     _default_retry_statuses: ClassVar[frozenset[int]] = frozenset({429, 500, 502, 503, 504})
 
     _settings: _TransportSettings
-    _transport: _SyncNativeTransport
+    _transport: _SyncTransport
 
     # Not a @dataclass, unlike most classes here (style-guide.md §1): the constructor takes the
     # client's *settings*, while the transport's connection pool only exists between entering
@@ -214,7 +214,7 @@ class SyncHTTPClient:
             pool_timeout=pool_timeout,
             retry_methods=_retry_method_set(retry_methods, self._default_retry_methods),
         )
-        self._transport = _SyncNativeTransport(
+        self._transport = _SyncTransport(
             self._settings,
             bearer_token,
             bearer_auth,

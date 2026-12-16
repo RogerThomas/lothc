@@ -1,7 +1,7 @@
 #!yeet
 """Checks an installed lothc wheel in an environment without its optional extras (pydantic,
 msgspec): `lothc` and `lothc.testing` import from the wheel, not a checkout, and a real request
-goes through the native transport, async and sync.
+goes through the transport, async and sync.
 
 `lothc.testing` is a pytest plugin, so the environment needs pytest.
 """
@@ -38,7 +38,7 @@ def _check_installed() -> None:
     if present:
         raise RuntimeError(f"Optional extras installed: {present}")
     checkout = Path(__file__).parent.parent
-    for name in ("lothc", "lothc.testing", "lothc._native"):
+    for name in ("lothc", "lothc.testing", "lothc._core"):
         module_file = Path(cast(str, importlib.import_module(name).__file__))
         if module_file.is_relative_to(checkout):
             raise RuntimeError(f"{name} imported from the checkout: {module_file}")
@@ -78,4 +78,4 @@ async def main() -> None:
         base_url = f"http://127.0.0.1:{server.server_port}/"
         await _async_request(base_url)
         await asyncio.to_thread(_sync_request, base_url)
-    print("native requests answered, async and sync")
+    print("requests answered, async and sync")

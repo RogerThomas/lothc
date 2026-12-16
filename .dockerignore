@@ -1,5 +1,5 @@
-# benchmarks/Dockerfile copies native/ and lothc/ whole: keep out cargo's build output (hundreds of
+# benchmarks/Dockerfile copies rust/ and lothc/ whole: keep out cargo's build output (hundreds of
 # MB) and the host's own build of the extension.
-native/target
-lothc/_native.*.so
+rust/target
+lothc/_core.*.so
 **/__pycache__

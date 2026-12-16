@@ -4,7 +4,7 @@ name = "lothc"
 # depend on: the major/minor/patch split is the signal pip's resolver, Dependabot, etc. rely on to
 # know whether an upgrade is safe, which a date can't communicate. Static, not from the git tag:
 # release-please (`release-type: python`, see CLAUDE.md) bumps it on each release PR, and maturin
-# takes it over native/Cargo.toml's version.
+# takes it over rust/Cargo.toml's version.
 version = "0.4.1"
 description = "Lord Of The Http Clients — a typed HTTP client with its own Rust transport and first-class pydantic and msgspec support"
 readme = "README.md"
@@ -82,7 +82,6 @@ perf = [
     "httpx>=0.28.1",
     "httpx2>=2.12.0",
     "niquests>=3.21.0",
-    "pyreqwest>=0.13.0",
     "requests>=2.34.2",
     "types-requests>=2.33.0.20260712",
 ]
@@ -92,14 +91,14 @@ docs = ["zensical>=0.0.56"]
 # perf too, so a plain `uv run` (which syncs the default groups) keeps perf.py runnable and
 # type-checkable locally; jobs that must not install it pass --no-default-groups.
 default-groups = ["dev", "perf"]
-# Rebuild the `lothc._native` extension when the crate changes, not only pyproject.toml (uv's
+# Rebuild the `lothc._core` extension when the crate changes, not only pyproject.toml (uv's
 # default cache key for a local project).
 cache-keys = [
     { file = "pyproject.toml" },
-    { file = "native/Cargo.toml" },
-    { file = "native/Cargo.lock" },
-    { file = "native/build.rs" },
-    { file = "native/src/**/*.rs" },
+    { file = "rust/Cargo.toml" },
+    { file = "rust/Cargo.lock" },
+    { file = "rust/build.rs" },
+    { file = "rust/src/**/*.rs" },
 ]
 
 [build-system]
@@ -107,10 +106,10 @@ requires = ["maturin>=1.9,<2"]
 build-backend = "maturin"
 
 [tool.maturin]
-# The compiled extension `lothc._native`, from the Rust crate in native/. The Python sources are
+# The compiled extension `lothc._core`, from the Rust crate in rust/. The Python sources are
 # the top-level lothc/ package (python-source is the project root).
-manifest-path = "native/Cargo.toml"
-module-name = "lothc._native"
+manifest-path = "rust/Cargo.toml"
+module-name = "lothc._core"
 python-source = "."
 # No sdist include/exclude: maturin's sdist is already an allowlist (the crate's files per
 # `cargo package --list`, the lothc/ package without __pycache__, pyproject.toml, README.md,
@@ -130,11 +129,9 @@ asyncio_mode = "auto"
 # installable package — they're expected to import dev-group dependencies directly. .asv/ holds
 # asv's own per-commit checkouts + venvs (a full copy of this repo, gitignored) — not our code,
 # and .claude/worktrees/ is the same category: agent git worktrees, each with its own .venv, so
-# without this deptry scans ~2800 files and reports on pytest's own internals. experiments/
-# holds measurement scripts kept verbatim, importing a POC module that isn't a dependency.
+# without this deptry scans ~2800 files and reports on pytest's own internals.
 exclude = [
     "examples",
-    "experiments",
     "perf\\.py",
     "asv_bench",
     "scripts",
@@ -162,9 +159,8 @@ source = ["lothc"]
 target-version = "py313"
 line-length = 100
 fix = true
-# The loop-transport experiment's scripts are kept verbatim next to its measurements (see
-# CLAUDE.md), and native/target is cargo's build output.
-extend-exclude = ["experiments", "native/target"]
+# rust/target is cargo's build output.
+extend-exclude = ["rust/target"]
 # Pre-commit passes ruff each file by name, which skips the excludes above unless forced.
 force-exclude = true
 
@@ -250,9 +246,6 @@ preview = true
 pythonVersion = "3.13"
 typeCheckingMode = "strict"
 include = ["lothc", "tests", "examples"]
-# `basedpyright .` (task check, CI) checks the whole tree, not just `include`. The experiment's
-# scripts are kept as they were measured; the rest are pyright's defaults, which this replaces.
-exclude = ["experiments", "**/node_modules", "**/__pycache__", "**/.*"]
 reportMissingTypeStubs = false
 
 [[tool.basedpyright.executionEnvironments]]
@@ -270,8 +263,8 @@ reportUnusedFunction = "none"
 reportUnusedClass = "none"
 
 [tool.pylint.main]
-# The compiled `lothc._native` (native/), which pylint only introspects when allowed to import it.
-extension-pkg-allow-list = ["lothc._native"]
+# The compiled `lothc._core` (rust/), which pylint only introspects when allowed to import it.
+extension-pkg-allow-list = ["lothc._core"]
 disable = [
     "duplicate-code", # compares across files only: since the split it flags each verb's
     # argument list, repeated by design in the client, its overloads and the transports

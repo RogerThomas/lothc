@@ -1,7 +1,7 @@
 #!yeet
 """Generate assets/perf-race.svg from a perf.py results JSON file.
 
-The animation is pure CSS `@keyframes` (no JS) so it plays natively when
+The animation is pure CSS `@keyframes` (no JS) so it plays as is when
 GitHub renders it inline in a README — same technique as
 https://github.com/inevolin/k8s-cpu-limits-analyzed/blob/main/assets/oom-live.svg.
 
@@ -43,7 +43,6 @@ _lib_colors = {
     "httpx": "#2a78d6",
     "httpx_h2": "#2a78d6",
     "httpx2": "#1baf7a",
-    "pyreqwest": "#4a3aa7",
     "aiohttp": "#e87ba4",
     "niquests": "#eb6834",
     "aiosonic": "#eda100",

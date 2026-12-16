@@ -1,6 +1,6 @@
 #!yeet
-"""The PGO training workload for `lothc._native`, which `scripts/build_wheel.sh` runs on an
-instrumented wheel: the paths requests take through the native transport, async and sync, over
+"""The PGO training workload for `lothc._core`, which `scripts/build_wheel.sh` runs on an
+instrumented wheel: the paths requests take through the transport, async and sync, over
 HTTP and HTTPS, against `tests/_server.py`'s server, and async over HTTP/2 against
 `tests/_h2_server.py`'s. Error paths too, since PGO makes whatever training never ran slower.
 

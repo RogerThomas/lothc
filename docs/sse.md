@@ -93,7 +93,7 @@ array payloads):
 
 ## Discriminated-union event streams
 
-`into` takes a union directly, so a stream mixing different event shapes decodes natively:
+`into` takes a union directly, so a stream mixing different event shapes decodes directly:
 
 ```python
 async for event in client.sse("events", into=ItemCreated | ItemDeleted):

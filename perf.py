@@ -22,10 +22,6 @@ import requests
 from aiosonic.pools import PoolConfig
 from msgspec import Struct
 from pydantic import BaseModel
-from pyreqwest.client import Client as PyreqwestClient
-from pyreqwest.client import ClientBuilder
-from pyreqwest.client import SyncClient as PyreqwestSyncClient
-from pyreqwest.client import SyncClientBuilder as PyreqwestSyncClientBuilder
 from rich.console import Console
 from rich.measure import Measurement
 from rich.table import Table
@@ -43,7 +39,6 @@ type Lib = Literal[
     "httpx",
     "httpx_h2",
     "httpx2",
-    "pyreqwest",
     "aiohttp",
     "niquests",
     "aiosonic",
@@ -189,7 +184,6 @@ type AnyClient = (
     HTTPClient
     | httpx.AsyncClient
     | httpx2.AsyncClient
-    | PyreqwestClient
     | aiohttp.ClientSession
     | niquests.AsyncSession
     | AiosonicClient
@@ -199,12 +193,7 @@ type AnyClient = (
 # is never valid for them (see the dispatch in `_run_one`). `requests` is the mirror-image case —
 # sync-only, no async client — so it's excluded from `_parse_libs` instead (see there).
 type AnySyncClient = (
-    SyncHTTPClient
-    | httpx.Client
-    | httpx2.Client
-    | niquests.Session
-    | PyreqwestSyncClient
-    | RequestsClient
+    SyncHTTPClient | httpx.Client | httpx2.Client | niquests.Session | RequestsClient
 )
 
 
@@ -271,12 +260,6 @@ def _fetch_one_niquests_sync(client: niquests.Session, path: str) -> None:
     assert "status" in data
 
 
-def _fetch_one_pyreqwest_sync(client: PyreqwestSyncClient, path: str) -> None:
-    resp = client.get(path).build().send()
-    data = resp.json()
-    assert "status" in data
-
-
 def _fetch_one_requests_sync(client: RequestsClient, path: str) -> None:
     resp = client.get(path)
     data = resp.json()
@@ -292,12 +275,6 @@ async def _fetch_one_httpx(client: httpx.AsyncClient, path: str) -> None:
 async def _fetch_one_httpx2(client: httpx2.AsyncClient, path: str) -> None:
     resp = await client.get(path)
     data = resp.json()
-    assert "status" in data
-
-
-async def _fetch_one_pyreqwest(client: PyreqwestClient, path: str) -> None:
-    resp = await client.get(path).build().send()
-    data = await resp.json()
     assert "status" in data
 
 
@@ -349,10 +326,6 @@ def _build_client(
 ) -> AbstractAsyncContextManager[httpx2.AsyncClient]: ...
 @overload
 def _build_client(
-    lib: Literal["pyreqwest"], url: str, concurrency: int
-) -> AbstractAsyncContextManager[PyreqwestClient]: ...
-@overload
-def _build_client(
     lib: Literal["aiohttp"], url: str, concurrency: int
 ) -> AbstractAsyncContextManager[aiohttp.ClientSession]: ...
 @overload
@@ -378,9 +351,6 @@ def _build_client(lib: Lib, url: str, concurrency: int) -> AbstractAsyncContextM
 
     if lib == "httpx2":
         return httpx2.AsyncClient(base_url=url)
-
-    if lib == "pyreqwest":
-        return ClientBuilder().base_url(url).build()
 
     if lib == "aiohttp":
         return aiohttp.ClientSession(base_url=url)
@@ -422,10 +392,6 @@ def _build_sync_client(
 ) -> AbstractContextManager[niquests.Session]: ...
 @overload
 def _build_sync_client(
-    lib: Literal["pyreqwest"], url: str
-) -> AbstractContextManager[PyreqwestSyncClient]: ...
-@overload
-def _build_sync_client(
     lib: Literal["requests"], url: str
 ) -> AbstractContextManager[RequestsClient]: ...
 def _build_sync_client(lib: Lib, url: str) -> AbstractContextManager[AnySyncClient]:
@@ -443,9 +409,6 @@ def _build_sync_client(lib: Lib, url: str) -> AbstractContextManager[AnySyncClie
 
     if lib == "niquests":
         return niquests.Session(base_url=url)
-
-    if lib == "pyreqwest":
-        return PyreqwestSyncClientBuilder().base_url(url).build()
 
     if lib == "requests":
         return RequestsClient(requests.Session(), url)
@@ -525,7 +488,7 @@ async def _measure_peak_memory[ClientT](
     Python-level allocation in MB. Deliberately a separate pass — tracemalloc
     hooks every allocation, which would otherwise skew the timed pass above.
     Only tracks CPython object allocations, so Rust/C-side heap use (e.g.
-    lothc's native transport's) isn't reflected — this measures Python-side wrapper overhead,
+    lothc's transport's) isn't reflected — this measures Python-side wrapper overhead,
     not total process memory."""
     tracemalloc.start()
     try:
@@ -605,7 +568,6 @@ def _parse_sync_libs(libs: str) -> list[Lib]:
         "httpx",
         "httpx2",
         "niquests",
-        "pyreqwest",
         "requests",
         "lothc",
         "lothc-msgspec",
@@ -622,9 +584,7 @@ def _parse_sync_libs(libs: str) -> list[Lib]:
 async def single_call(
     url: str = "http://127.0.0.1:3000",
     *,
-    libs: str = (
-        "httpx httpx2 pyreqwest aiohttp niquests aiosonic lothc lothc-msgspec lothc-pydantic"
-    ),
+    libs: str = "httpx httpx2 aiohttp niquests aiosonic lothc lothc-msgspec lothc-pydantic",
     concurrency: int = 1,
     total_requests: int = 1000,
     warmup: int = 100,
@@ -656,7 +616,7 @@ async def single_call(
 async def single_call_sync(
     url: str = "http://127.0.0.1:3000",
     *,
-    libs: str = "httpx httpx2 niquests requests pyreqwest lothc lothc-msgspec lothc-pydantic",
+    libs: str = "httpx httpx2 niquests requests lothc lothc-msgspec lothc-pydantic",
     concurrency: int = 1,
     total_requests: int = 1000,
     warmup: int = 100,
@@ -741,16 +701,6 @@ def _run_sync_lib(
             )
         return timings, total_time, cpu_time, peak_mem_mb
 
-    if lib == "pyreqwest":
-        with _build_sync_client(lib, url) as client:
-            timings, total_time, cpu_time = _time_run_sequential_sync(
-                _fetch_one_pyreqwest_sync, client, total_requests, warmup
-            )
-            peak_mem_mb = _measure_peak_memory_sequential_sync(
-                _fetch_one_pyreqwest_sync, client, total_requests
-            )
-        return timings, total_time, cpu_time, peak_mem_mb
-
     if lib == "requests":
         with _build_sync_client(lib, url) as client:
             timings, total_time, cpu_time = _time_run_sequential_sync(
@@ -816,14 +766,6 @@ async def _run_one(
                 )
                 peak_mem_mb = await _measure_peak_memory(
                     _fetch_one_httpx2, client, total_requests, concurrency
-                )
-        elif lib == "pyreqwest":
-            async with _build_client(lib, url, concurrency) as client:
-                timings, total_time, cpu_time = await _time_run(
-                    _fetch_one_pyreqwest, client, total_requests, concurrency, warmup
-                )
-                peak_mem_mb = await _measure_peak_memory(
-                    _fetch_one_pyreqwest, client, total_requests, concurrency
                 )
         elif lib == "aiohttp":
             async with _build_client(lib, url, concurrency) as client:
@@ -963,9 +905,7 @@ def _write_results_json(
 async def main(
     url: str = "http://127.0.0.1:3000",
     *,
-    libs: str = (
-        "httpx httpx2 pyreqwest aiohttp niquests aiosonic lothc lothc-msgspec lothc-pydantic"
-    ),
+    libs: str = "httpx httpx2 aiohttp niquests aiosonic lothc lothc-msgspec lothc-pydantic",
     concurrency: int = 50,
     total_requests: int = 1000,
     warmup: int = 100,

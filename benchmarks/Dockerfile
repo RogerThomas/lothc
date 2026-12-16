@@ -18,7 +18,7 @@ COPY --from=server-builder /build/benchmarks/json_server/target/release/json-ser
 EXPOSE 3000
 ENTRYPOINT ["/usr/local/bin/json-server"]
 
-# `uv sync` builds lothc's Rust extension (`lothc._native`, from native/), so it runs in a stage
+# `uv sync` builds lothc's Rust extension (`lothc._core`, from rust/), so it runs in a stage
 # with a Rust toolchain and a C compiler (aws-lc-sys compiles C); the runtime stage gets the
 # finished /app, venv included. Same base image in both, so the venv's interpreter path holds.
 FROM python:3.14-slim AS runtime-builder
@@ -31,7 +31,7 @@ ENV CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/ca
 
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
-COPY native ./native
+COPY rust ./rust
 COPY lothc ./lothc
 COPY perf.py ./perf.py
 # asv (regression-benchmark tracking of lothc's own history, unrelated to this cross-library

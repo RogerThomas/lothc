@@ -29,7 +29,7 @@ jobs:
     steps:
       - run: echo "Building wheels"
 
-  # Built and trained inside the policy's own image, natively on each architecture, so the
+  # Built and trained inside the policy's own image, on each architecture itself, so the
   # instrumented wheel's training (scripts/pgo_train.py) runs where the wheel will. manylinux2014
   # (glibc 2.17) is the oldest glibc Rust supports, and aws-lc-sys builds there with the image's
   # GCC 10. musllinux_1_2 is the only musllinux policy with a maintained image: 1_1's (Alpine

@@ -57,16 +57,16 @@ def _differing_implementations() -> dict[str, str]:
         "async creates its `asyncio.Lock` lazily per running loop (a loop-bound lock breaks "
         "across `asyncio.run()` calls); sync just holds a `threading.Lock`"
     )
-    awaits_the_native_future = (
-        "async awaits the native pool's Future, cancelling its request if the caller is "
+    awaits_the_pool_future = (
+        "async awaits the pool's Future, cancelling its request if the caller is "
         "cancelled; the sync pool's `request` blocks and returns the `Response` itself"
     )
-    awaits_the_native_stream = (
-        "async awaits the native stream's Future, closing the stream if the caller is "
+    awaits_the_stream_future = (
+        "async awaits the stream's Future, closing the stream if the caller is "
         "cancelled; the sync stream's call blocks and returns the result itself"
     )
-    hands_back_native_futures = (
-        "a mocked async native stream hands back Futures, as the pool's `Stream` does; the sync "
+    hands_back_futures = (
+        "a mocked async stream hands back Futures, as the pool's `Stream` does; the sync "
         "one returns each result itself, as `SyncStream` does"
     )
     idle_limit_while_opening = (
@@ -80,34 +80,34 @@ def _differing_implementations() -> dict[str, str]:
         "loop goes on, so each attempt goes through `_Abandonment.attempt`, which stops it; "
         "async: the idle limit cancels the loop itself"
     )
-    native_pool_lifecycle = (
-        "the async native pool is bound to the running loop and opens its sockets through "
+    pool_lifecycle = (
+        "the async pool is bound to the running loop and opens its sockets through "
         "`_LoopConnections`, which closing also shuts down; the sync pool connects by itself"
     )
     return {
         "_stream_lines": reads_through_sync_stream_chunks,
         "_sse_connection": reads_through_sync_stream_chunks,
         "_download_stream": reads_through_sync_stream_chunks,
-        "_NativeTransport._exchange": awaits_the_native_future,
-        "_NativeTransport.send": awaits_the_native_future,
-        "_NativeTransport._send_through_middleware": awaits_the_native_future,
-        "_NativeTransport.open": native_pool_lifecycle,
-        "_NativeTransport.close": native_pool_lifecycle,
-        "_NativeTransport.__post_init__": (
+        "_Transport._exchange": awaits_the_pool_future,
+        "_Transport.send": awaits_the_pool_future,
+        "_Transport._send_through_middleware": awaits_the_pool_future,
+        "_Transport.open": pool_lifecycle,
+        "_Transport.close": pool_lifecycle,
+        "_Transport.__post_init__": (
             "the sync transport refuses `http2=True` (`_reject_sync_http2`): its pool speaks "
             "HTTP/1.1 only; the async one does both"
         ),
-        "_NativeStreamSource._open_current": awaits_the_native_stream,
-        "_NativeStreamSource._read_chunk": awaits_the_native_stream,
-        "_NativeStreamSource._open": stops_retrying_once_abandoned,
-        "_NativeStreamSource.open": idle_limit_while_opening,
-        "_native_answer": awaits_the_native_future,
+        "_PoolStreamSource._open_current": awaits_the_stream_future,
+        "_PoolStreamSource._read_chunk": awaits_the_stream_future,
+        "_PoolStreamSource._open": stops_retrying_once_abandoned,
+        "_PoolStreamSource.open": idle_limit_while_opening,
+        "_intercepted_response": awaits_the_pool_future,
         "_resolved": (
             "async awaits an `async def` matcher's or handler's result; a sync request can't, "
             "so it raises `TypeError` for one instead"
         ),
-        "_NativeMockStream.open": hands_back_native_futures,
-        "_NativeMockStream.read": hands_back_native_futures,
+        "_MockStream.open": hands_back_futures,
+        "_MockStream.read": hands_back_futures,
         "OAuthProvider.__init__": lazy_loop_lock,
         "OAuthProvider.__call__": lazy_loop_lock,
         "OAuthProvider.invalidate": (
@@ -121,11 +121,11 @@ def _differing_implementations() -> dict[str, str]:
 def _one_sided_methods() -> dict[str, str]:
     abandon = (
         "a sync stream's idle limit fires on the caller's thread while `open` waits on a worker "
-        "(see `_NativeStreamSource.open` in `_differing_implementations`)"
+        "(see `_PoolStreamSource.open` in `_differing_implementations`)"
     )
     return {
         "OAuthProvider._get_lock": "the lazy per-loop `asyncio.Lock` (see `__call__`)",
-        "_NativeStreamSource.abandon": abandon,
+        "_PoolStreamSource.abandon": abandon,
         "_StreamSource.abandon": abandon,
     }
 
@@ -367,10 +367,10 @@ def test_implementation_pairs_were_discovered() -> None:
         "HTTPClient.get",
         "HTTPClient.__enter__",
         "HTTPClient.post",
-        "_NativeTransport.send",
-        "_NativeTransport.send_headers_only",
-        "_NativeTransport._reauthenticated",
-        "_NativeStreamSource._attempt",
+        "_Transport.send",
+        "_Transport.send_headers_only",
+        "_Transport._reauthenticated",
+        "_PoolStreamSource._attempt",
         "_retried",
         "OAuthProvider._renew",
         "_dispatch",

@@ -1,5 +1,5 @@
 """Multipart `form=` bodies: validated and described part by part (`_form_parts`), which the
-transport hands to `lothc._native` (`_NativeForm`, `native/src/multipart.rs`) to build. A file
+transport hands to `lothc._core` (`_Form`, `rust/src/multipart.rs`) to build. A file
 part streamed from an iterator (`_ChunkStream`) or an async iterable (`_AsyncChunkStream`) is
 pulled chunk by chunk as the body is written, never held whole."""
 
@@ -66,8 +66,8 @@ def _checked_chunk(name: str, chunk: object) -> bytes:
 
 @dataclass(slots=True)
 class _ChunkStream:
-    """A file part streamed from an iterator, which the native side pulls a chunk at a time as it
-    writes the body (`native/src/chunks.rs`), each checked to be `bytes`. An exception the
+    """A file part streamed from an iterator, which the Rust side pulls a chunk at a time as it
+    writes the body (`rust/src/chunks.rs`), each checked to be `bytes`. An exception the
     iterator raises comes out of the send as it was."""
 
     _name: str
@@ -82,7 +82,7 @@ class _ChunkStream:
 
 @dataclass(slots=True)
 class _AsyncChunkStream:
-    """`_ChunkStream` for an async iterable, on an async client only. The native side `pull`s
+    """`_ChunkStream` for an async iterable, on an async client only. The Rust side `pull`s
     each chunk as a task on the loop, run in `_context` (a copy of the caller's, taken when the
     part was described)."""
 
@@ -101,7 +101,7 @@ class _AsyncChunkStream:
         self, ready: Callable[[asyncio.Task[bytes | None]], object]
     ) -> asyncio.Task[bytes | None]:
         """The next chunk (`None` once there are no more), as a task on the running loop that
-        calls `ready` once it's done: how the native transport reads one without blocking."""
+        calls `ready` once it's done: how the transport reads one without blocking."""
         task = asyncio.get_running_loop().create_task(self._next_chunk(), context=self._context)
         task.add_done_callback(ready)
         return task
@@ -114,7 +114,7 @@ class _FormPart:
     takes its name, and a type guessed from its extension), and a `_ChunkStream` or
     `_AsyncChunkStream` `Part::stream`, whose length is unknown, so the whole body goes out
     chunked, with no `Content-Length`; then `filename` and `mime` are applied where set. The
-    native side builds a part when `_form_parts` reaches it, so an error (a missing file, an
+    Rust side builds a part when `_form_parts` reaches it, so an error (a missing file, an
     invalid name or type) surfaces at that part."""
 
     name: str
