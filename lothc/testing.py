@@ -3,13 +3,11 @@ auto-registered via this module's `pytest11` entry point (see `pyproject.toml`).
 environment that has pytest, whether or not the `lothc[testing]` extra is installed; the extra only
 pins the pytest version it's tested against.
 
-The fixture installs lothc's own mock engine (`_mocking.py`) for the duration of a test, and both
-transports hand it every request any client sends meanwhile, however and whenever that client was
-made, so a mock matches, answers and counts a request the same way on either transport.
-`LOTHCMock`/`LOTHCMocker` fill in the engine's rules directly.
+The fixture installs lothc's own mock engine (`_mocking.py`) for the duration of a test, and the
+transport hands it every request any client sends meanwhile, however and whenever that client was
+made. `LOTHCMock`/`LOTHCMocker` fill in the engine's rules directly.
 
-**No pyreqwest type is ever part of this module's public API — not even re-exported.** A custom
-matcher/handler receives lothc's own `MockRequest` (a plain snapshot: `method`/`path`/
+A custom matcher/handler receives lothc's own `MockRequest` (a plain snapshot: `method`/`path`/
 `query_string`/`query`/`headers`/`body`); `get_requests()` returns `list[MockRequest]`; `url=`
 matching takes `str | re.Pattern[str]`; and `match_request_with_response` returns `MockResponse`,
 a plain dataclass with no builder.
@@ -18,8 +16,8 @@ a plain dataclass with no builder.
 always matches/responds the same way: `params=` accepts lothc's `Params` union (via
 `_encode_params`, shared with the transports — a `list[...]`/`tuple[...]` value meaning a
 genuinely repeated query key, see `Params`'s own doc comment in `_types.py`), each key's match
-value derived via `_query_param_match_values` from pyreqwest's own real encoder, not reimplemented
-by hand (e.g. `True` becomes `"true"`, not Python's `str(True)` == `"True"`, confirmed live);
+value derived via `_query_param_match_values` from the transport's own query encoder, not
+reimplemented by hand (e.g. `True` becomes `"true"`, not Python's `str(True)` == `"True"`);
 `data=` accepts lothc's `Data` union (`bytes | dict | BaseModel | Struct`); and `headers=` accepts
 lothc's `Headers` union (`Mapping[str, str] | BaseModel | Struct`, via `_encode_headers`). The same
 typed params/headers class used for a real request, or for a `response_headers_type=` decode on the
@@ -33,7 +31,6 @@ from dataclasses import dataclass
 from typing import Literal, Self, cast
 
 import pytest
-from pyreqwest.http import Url
 
 from . import _report_as_public
 from ._encode import _encode_headers, _encode_params, _query_pairs
@@ -51,9 +48,11 @@ from ._mocking import (
     _Engine,
     _install,
     _mock_request,
+    _query_values,
     _Rule,
     _snapshot,
 )
+from ._native import mock_query
 from ._types import Data, Headers, Params, _QueryValue
 
 __all__ = ["LOTHCMock", "LOTHCMocker", "MockRequest", "MockResponse"]
@@ -62,25 +61,21 @@ __all__ = ["LOTHCMock", "LOTHCMocker", "MockRequest", "MockResponse"]
 def _query_param_match_values(params: Mapping[str, _QueryValue]) -> dict[str, str | list[str]]:
     """The exact value(s) each `params` key must have (a `list[str]` for a key whose `Params` value
     was itself a list/tuple — i.e. a genuinely repeated query key, see `Params`'s own doc comment
-    in `_types.py` — a plain `str` otherwise), derived from pyreqwest's own real URL/query encoder
-    (`Url.parse_with_params` + `.query_dict_multi_value`) rather than a hand-reimplementation of
-    it — reimplementing risked silently diverging from pyreqwest for any type it encodes
-    differently from Python's own `str()` (confirmed live for `bool`: `str(True)` == `"True"` vs
-    pyreqwest's real `"true"`). This also means an invalid value (e.g. `None` — not a valid
-    `Params` value, but nothing stops it arriving at runtime) raises the exact same `ValueError` a
-    real request would, confirmed live, instead of silently registering a mock that a real call
-    could never actually produce. A repeated key keeps every value, in order, so
-    `params={"tag": ["a", "b"]}` doesn't match `tag=a` alone. The values go through the real
-    request path's own `_query_pairs` first, so its adjustments apply here too: an `int` outside
-    the signed 64-bit range is matched by its exact digits, as a request sends it, rather than the
-    float `Url.parse_with_params` would make of it (which matched `2**64 + 1` against `2**64`).
+    in `_types.py` — a plain `str` otherwise), derived from the transport's own query encoder
+    (`mock_query`, the code a request's URL is built with) rather than a hand-reimplementation of
+    it, which would diverge for any type it encodes differently from Python's own `str()` (`bool`:
+    `"true"`, not `"True"`; a `float`: Rust's shortest form, `1e16`, not `1e+16`). An invalid value
+    (e.g. `None` — not a valid `Params` value, but nothing stops it arriving at runtime) raises the
+    same `ValueError` a real request would, instead of silently registering a mock that a real call
+    could never produce. A repeated key keeps every value, in order, so
+    `params={"tag": ["a", "b"]}` doesn't match `tag=a` alone. The values go through the request
+    path's own `_query_pairs` first, so an `int` outside the signed 64-bit range is matched by its
+    exact digits, as a request sends it.
 
-    An empty `list`/`tuple` value is rejected explicitly, unlike every other value here — confirmed
-    live that `Url.parse_with_params` silently drops a key entirely when its value is `[]`/`()`,
-    which would leave the mock with nothing to check for that key: the mock silently matching ANY
-    query string at all, the opposite of what a caller registering a `params=` narrowing would
-    expect, and far worse to leave silent than a real request's own, more benign handling of an
-    empty list (it simply omits the key)."""
+    An empty `list`/`tuple` value is rejected explicitly, unlike every other value here: encoding
+    drops a key whose value is `[]`/`()`, which would leave the mock with nothing to check for
+    that key, so it would match ANY query string at all, the opposite of what a caller
+    registering a `params=` narrowing expects."""
     for name, value in params.items():
         if isinstance(value, list | tuple) and not value:
             raise ValueError(
@@ -88,9 +83,8 @@ def _query_param_match_values(params: Mapping[str, _QueryValue]) -> dict[str, st
                 "representation to narrow a mock against — it would register a mock that matches "
                 "any query string at all instead of none. Omit the key from params= instead."
             )
-    return Url.parse_with_params(
-        "http://mock.invalid/", _query_pairs(params)
-    ).query_dict_multi_value
+    values = _query_values(mock_query(_query_pairs(params)))
+    return {name: found[0] if len(found) == 1 else found for name, found in values.items()}
 
 
 @dataclass

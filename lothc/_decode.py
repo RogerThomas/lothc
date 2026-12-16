@@ -91,9 +91,8 @@ def _decode_json_object(
             pass
         else:
             return parsed
-    # stdlib `json`, not pyreqwest's `.json()`: that raises pyreqwest's own `JSONDecodeError`,
-    # and reading the body separately is what lets a body cut short be told apart from one that
-    # just isn't valid JSON.
+    # Decoding the body read whole, separately, is what lets a body cut short be told apart from
+    # one that just isn't valid JSON.
     return _require_json_object(_json_loads(data))
 
 

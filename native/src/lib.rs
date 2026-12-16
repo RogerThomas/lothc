@@ -1,11 +1,10 @@
-//! `lothc._native`: lothc's own HTTP transport, selected with `native=` (see
-//! `lothc/_transport_native.py`'s `_NativeTransport`). hyper's low-level `client::conn::http1` (and
+//! `lothc._native`: lothc's HTTP transport (see `lothc/_transport_native.py`'s
+//! `_NativeTransport`). hyper's low-level `client::conn::http1` (and
 //! `http2`, for an async client with `http2=True`), after fastpg's design: no tokio and no I/O thread. The async `Pool` runs on the asyncio loop's thread
 //! over sockets the loop watches; the `SyncPool` drives the same futures on the calling thread.
 //!
-//! Requests are built exactly as lothc's pyreqwest path builds them (`request.rs`), and what a
-//! caller gets back is built from lothc's own classes (`response.rs`), so the two transports agree
-//! on the wire and in Python.
+//! Requests are built as reqwest builds them (`request.rs`), and what a caller gets back is built
+//! from lothc's own classes (`response.rs`).
 //!
 //! - `connect`: how a connection's socket is set up (`resolve`, `local_address`, keepalive), and
 //!   `connect_timeout`/`read_timeout`, as reqwest's connector does it;
@@ -69,5 +68,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<pool::Intercepted>()?;
     m.add_class::<sync_pool::SyncIntercepted>()?;
     m.add_function(wrap_pyfunction!(mock::set_mock_hook, m)?)?;
+    m.add_function(wrap_pyfunction!(mock::mock_query, m)?)?;
+    m.add_function(wrap_pyfunction!(mock::mock_json, m)?)?;
     m.add("ClientBuildError", m.py().get_type::<error::ClientBuildError>())
 }

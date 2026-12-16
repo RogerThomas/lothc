@@ -1,5 +1,5 @@
-"""How `base_url` joins with a verb's path. lothc hands `base_url` to pyreqwest unchanged, which
-joins per RFC 3986 (the WHATWG URL parser's `join`), and requires the base to end in `/`.
+"""How `base_url` joins with a verb's path: per RFC 3986 (the WHATWG URL parser's `join`), with a
+base that must end in `/`.
 
 The test server has no route that echoes the request path, so every assertion reads
 `.request.path`/`.url`, the `RequestInfo` lothc records before sending, from a `Response` on a 200
@@ -102,7 +102,7 @@ def test_sync_an_absolute_url_overrides_base_url(
 
 
 async def test_base_path_without_trailing_slash_is_rejected(base_url: str) -> None:
-    # Rather than silently dropping `prefix` (what plain RFC 3986 joining would do), pyreqwest
+    # Rather than silently dropping `prefix` (what plain RFC 3986 joining would do), lothc
     # refuses the base. It surfaces on entering the client, since that's when lothc builds it.
     with pytest.raises(ValueError, match="trailing slash"):
         async with HTTPClient(base_url=f"{base_url}prefix"):

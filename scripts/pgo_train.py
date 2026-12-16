@@ -220,9 +220,7 @@ async def _async_errors(client: HTTPClient, targets: _Targets) -> None:
 
 
 async def _async_retries(targets: _Targets) -> None:
-    async with HTTPClient(
-        base_url=targets.http, max_retries=2, backoff_base=0.001, native="on"
-    ) as client:
+    async with HTTPClient(base_url=targets.http, max_retries=2, backoff_base=0.001) as client:
         for _ in range(targets.rounds):
             for path in ("flaky", "connection-flaky", "body-flaky"):
                 _ = await client.get(path, params={"key": _key(), "fail_times": 1}, into=dict)
@@ -231,9 +229,7 @@ async def _async_retries(targets: _Targets) -> None:
 
 async def _async_limits(targets: _Targets) -> None:
     """A connection limit callers queue for, and a cookie jar."""
-    async with HTTPClient(
-        base_url=targets.http, max_connections=2, cookie_store=True, native="on"
-    ) as client:
+    async with HTTPClient(base_url=targets.http, max_connections=2, cookie_store=True) as client:
         await _async_concurrent_requests(client, targets.rounds * 8)
         for _ in range(targets.rounds):
             _ = await client.get("set-cookie")
@@ -242,15 +238,15 @@ async def _async_limits(targets: _Targets) -> None:
 
 async def _async_stalls(targets: _Targets) -> None:
     """An idle limit that gives up on a stream gone quiet."""
-    async with HTTPClient(base_url=targets.http, read_timeout=0.01, native="on") as client:
+    async with HTTPClient(base_url=targets.http, read_timeout=0.01) as client:
         for _ in range(targets.rounds):
             with suppress(HTTPTimeoutError):
-                stream = client.stream_get("stall-after-first-chunk", params={"seconds": 0.05})
+                stream = client.stream_get("stall-after-first-chunk", params={"seconds": 1})
                 _ = [chunk async for chunk in stream]
 
 
 async def _async_untrusted(targets: _Targets) -> None:
-    async with HTTPClient(base_url=targets.https, native="on") as client:
+    async with HTTPClient(base_url=targets.https) as client:
         for _ in range(targets.rounds):
             with suppress(HTTPConnectionError):
                 _ = await client.get("items/1")
@@ -309,7 +305,6 @@ async def _async_http2(targets: _Targets, requests: int) -> None:
         base_url=targets.http2,
         http2=True,
         root_certificates=[targets.ca_pem],
-        native="on",
     ) as client:
         # Concurrent requests share one connection's streams; an eighth of HTTP/1's hot path,
         # as HTTP/2 is the rarer protocol.
@@ -319,7 +314,7 @@ async def _async_http2(targets: _Targets, requests: int) -> None:
 
 
 async def _train_async(targets: _Targets, requests: int) -> None:
-    async with HTTPClient(base_url=targets.http, native="on") as client:
+    async with HTTPClient(base_url=targets.http) as client:
         await _async_concurrent_requests(client, requests)
         await _async_requests(client, requests // 8)
         await _async_other_requests(client, targets)
@@ -329,7 +324,6 @@ async def _train_async(targets: _Targets, requests: int) -> None:
     async with HTTPClient(
         base_url=targets.https,
         root_certificates=[targets.ca_pem],
-        native="on",
     ) as client:
         await _async_concurrent_requests(client, requests // 4)
         await _async_other_requests(client, targets)
@@ -406,9 +400,7 @@ def _sync_errors(client: SyncHTTPClient, targets: _Targets) -> None:
 
 
 def _sync_retries(targets: _Targets) -> None:
-    with SyncHTTPClient(
-        base_url=targets.http, max_retries=2, backoff_base=0.001, native="on"
-    ) as client:
+    with SyncHTTPClient(base_url=targets.http, max_retries=2, backoff_base=0.001) as client:
         for _ in range(targets.rounds):
             for path in ("flaky", "connection-flaky", "body-flaky"):
                 _ = client.get(path, params={"key": _key(), "fail_times": 1}, into=dict)
@@ -417,9 +409,7 @@ def _sync_retries(targets: _Targets) -> None:
 
 def _sync_limits(targets: _Targets) -> None:
     """A connection limit callers queue for, and a cookie jar."""
-    with SyncHTTPClient(
-        base_url=targets.http, max_connections=2, cookie_store=True, native="on"
-    ) as client:
+    with SyncHTTPClient(base_url=targets.http, max_connections=2, cookie_store=True) as client:
         _sync_concurrent_requests(client, targets.rounds * 8)
         for _ in range(targets.rounds):
             _ = client.get("set-cookie")
@@ -428,21 +418,21 @@ def _sync_limits(targets: _Targets) -> None:
 
 def _sync_stalls(targets: _Targets) -> None:
     """An idle limit that gives up on a stream gone quiet."""
-    with SyncHTTPClient(base_url=targets.http, read_timeout=0.01, native="on") as client:
+    with SyncHTTPClient(base_url=targets.http, read_timeout=0.01) as client:
         for _ in range(targets.rounds):
             with suppress(HTTPTimeoutError):
-                _ = list(client.stream_get("stall-after-first-chunk", params={"seconds": 0.05}))
+                _ = list(client.stream_get("stall-after-first-chunk", params={"seconds": 1}))
 
 
 def _sync_untrusted(targets: _Targets) -> None:
-    with SyncHTTPClient(base_url=targets.https, native="on") as client:
+    with SyncHTTPClient(base_url=targets.https) as client:
         for _ in range(targets.rounds):
             with suppress(HTTPConnectionError):
                 _ = client.get("items/1")
 
 
 def _train_sync(targets: _Targets, requests: int) -> None:
-    with SyncHTTPClient(base_url=targets.http, native="on") as client:
+    with SyncHTTPClient(base_url=targets.http) as client:
         _sync_concurrent_requests(client, requests)
         _sync_requests(client, requests // 8)
         _sync_other_requests(client, targets)
@@ -452,7 +442,6 @@ def _train_sync(targets: _Targets, requests: int) -> None:
     with SyncHTTPClient(
         base_url=targets.https,
         root_certificates=[targets.ca_pem],
-        native="on",
     ) as client:
         _sync_concurrent_requests(client, requests // 4)
         _sync_other_requests(client, targets)

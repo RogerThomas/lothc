@@ -234,7 +234,7 @@ def _native_pool_loop(event_loop: asyncio.AbstractEventLoop) -> _PoolLoop:
     if type(event_loop).add_reader is asyncio.AbstractEventLoop.add_reader:
         raise NotImplementedError(
             "the native transport needs asyncio's ProactorEventLoop or an event loop with "
-            f'add_reader, not {type(event_loop).__name__}: pass native="off" to use pyreqwest'
+            f"add_reader, not {type(event_loop).__name__}"
         )
     return _WindowsLoop(event_loop)
 
@@ -291,7 +291,7 @@ class _LoopConnections:
 
     def attach(self, pool: _NativePool) -> None:
         self._pool = pool
-        # Parsed only now, after the pool has checked it as pyreqwest does.
+        # Parsed only now, after the pool has checked it.
         local_address = self._options.local_address
         self._local = None if local_address is None else ip_address(local_address)
 

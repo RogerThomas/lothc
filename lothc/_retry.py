@@ -1,11 +1,11 @@
-"""Retrying as both transports do it (`max_retries=` and friends): which statuses are retried, how
-long to wait before the next attempt, when a server's `Retry-After` ends retrying instead, and
-asking a client's `retry=` rule about each failure that would be retried.
+"""Retrying (`max_retries=` and friends): which statuses are retried, how long to wait before the
+next attempt, when a server's `Retry-After` ends retrying instead, and asking a client's `retry=`
+rule about each failure that would be retried.
 
-Both transports run `_retried` around each exchange (a whole redirect chain, re-authentication
-included), one loop over the same helpers, so the two retry exactly alike. Not a pyreqwest client
-middleware: that cost every async request ~57us, retried or not. A client's `request_hook=` is
-entered per attempt (`_AttemptHook`), so the loop exits each attempt it retries.
+The transport runs `_retried` around each exchange (a whole redirect chain, re-authentication
+included), one loop over the same helpers for the async and sync clients, so the two retry
+exactly alike. A client's `request_hook=` is entered per attempt (`_AttemptHook`), so the loop
+exits each attempt it retries.
 """
 
 import asyncio
@@ -83,8 +83,7 @@ class _AttemptHook:
     `ExitStack`, which would make a swallowed exception the call's result."""
 
     factory: _RequestHookFactory
-    # The request the hook is shown: known before the first attempt on the native transport, and
-    # set once the request is built on pyreqwest's.
+    # The request the hook is shown, known before the first attempt.
     request_info: RequestInfo | None = None
     _context: AbstractContextManager[RequestHook] | None = field(default=None, init=False)
     _hook: RequestHook | None = field(default=None, init=False)

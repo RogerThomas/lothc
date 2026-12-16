@@ -14,8 +14,6 @@ from typing import (
     cast,
 )
 
-from pyreqwest.http import HeaderMap
-
 if TYPE_CHECKING:
     # Stub-only (typeshed has no runtime module), and the exact shape `MutableMapping.update`
     # accepts — carrying it here is what lets `update`'s override stay LSP-compatible instead of
@@ -39,7 +37,7 @@ def _header_pairs(data: HeaderSource) -> Iterable[tuple[str, str]]:
 
     Returns an iterable rather than being a generator: handing a mapping's `.items()` straight to
     the caller's loop skips a generator resume per header (~0.35us of ~1.1us for a response's
-    headers). A plain `HeaderMap` doesn't come through here at all (`_store_from_header_map`).
+    headers). A response's raw headers don't come through here at all (`_store_from_header_map`).
     """
     if isinstance(data, CaseInsensitiveDict):
         # `Mapping.items()` is single-valued, so reading another CaseInsensitiveDict through the
@@ -48,11 +46,9 @@ def _header_pairs(data: HeaderSource) -> Iterable[tuple[str, str]]:
         # `_store` so there's one definition of "all values for this key", not two.
         return [(key, value) for key in data for value in data.get_all(key)]
     if isinstance(data, Mapping):
-        # `.items()`, never `keys()` + `[key]`: pyreqwest's `HeaderMap` is a Mapping whose
-        # `keys()` repeats a duplicated name while `[name]` always returns that name's *first*
-        # value, so the pair below would yield the same value once per duplicate (caught by
-        # `test_get_result_headers_keep_every_value_of_a_repeated_header`). `.items()` is a live
-        # view of the real pairs and gets it right.
+        # `.items()`, never `keys()` + `[key]`: a multi-valued Mapping's `keys()` may repeat a
+        # duplicated name while `[name]` returns that name's *first* value, so the pair below
+        # would yield the same value once per duplicate. `.items()` gets it right.
         return cast("Mapping[str, str]", data).items()
     if hasattr(data, "keys"):
         source = cast("SupportsKeysAndGetItem[str, str]", data)
@@ -65,9 +61,8 @@ type _HeaderStore = dict[str, tuple[str, list[str]]]
 
 
 class _HeaderItems(Protocol):
-    """A response's raw headers: pyreqwest's `HeaderMap`, or the native transport's `RawHeaders`.
-    Both list every value as a `(name, value)` pair, names already lowercase (the `http` crate's
-    `HeaderName`)."""
+    """A response's raw headers, the native transport's `RawHeaders`: every value as a
+    `(name, value)` pair, names already lowercase (the `http` crate's `HeaderName`)."""
 
     def items(self) -> Iterable[tuple[str, str]]: ...
 
@@ -76,9 +71,7 @@ def _store_from_header_map(headers: _HeaderItems) -> _HeaderStore:
     """`CaseInsensitiveDict`'s store for a response's raw headers (`_HeaderItems`), the shape every
     response hands over. Their names are always lowercase already (the `http` crate's `HeaderName`
     lowercases on parse), so each key is its own lookup key and the `.lower()` per header is
-    skipped; with the `_header_pairs` dispatch also skipped, that's ~20% of the conversion (2.48us
-    to 1.98us for 13 headers, of which 1.23us is `HeaderMap.items()` itself). `.items()`, never
-    `keys()` + `[key]`, for the repeated-name reason `_header_pairs` gives.
+    skipped; with the `_header_pairs` dispatch also skipped, that's ~20% of the conversion.
     """
     store: _HeaderStore = {}
     for key, value in headers.items():
@@ -106,10 +99,7 @@ class CaseInsensitiveDict(MutableMapping[str, str]):
     # normalized `{lowercased key: (key as stored, every value)}` store rather than anything a
     # caller passes in, and a generated __init__ can't express that translation.
     def __init__(self, data: HeaderSource | None = None) -> None:
-        if isinstance(data, HeaderMap):  # not subclassable, so no `.items()` override to fear
-            self._store: _HeaderStore = _store_from_header_map(data)
-            return
-        self._store = {}
+        self._store: _HeaderStore = {}
         if data is not None:
             # Appending rather than overwriting is what keeps every value of a repeated header
             # reachable via `get_all`. Iterating pairs is required for that — `dict(data)` would
@@ -127,8 +117,8 @@ class CaseInsensitiveDict(MutableMapping[str, str]):
         return self._store[key.lower()][1][0]
 
     def __setitem__(self, key: str, value: str) -> None:
-        # Replaces every value for that name, matching pyreqwest `HeaderMap.__setitem__`'s own
-        # documented behaviour rather than quietly appending to a name that already has values.
+        # Replaces every value for that name rather than quietly appending to a name that already
+        # has values.
         self._store[key.lower()] = (key, [value])
 
     def __delitem__(self, key: str) -> None:
@@ -209,7 +199,7 @@ class CaseInsensitiveDict(MutableMapping[str, str]):
 
 class _LazyHeaders(CaseInsensitiveDict):
     """`Response.headers` as handed out: a `CaseInsensitiveDict` holding the response's raw headers
-    (pyreqwest's `HeaderMap`, or the native transport's `RawHeaders`) until something first reads
+    (the native transport's `RawHeaders`) until something first reads
     them, since most callers never do and converting cost ~15% of throughput (see CLAUDE.md).
 
     `_store` is deliberately left unset, so the first method that touches it, whichever it is,
@@ -218,10 +208,8 @@ class _LazyHeaders(CaseInsensitiveDict):
     `type()`, `repr()`, pickling and copying are exactly a `CaseInsensitiveDict`'s. The object
     itself never changes, so repeated `.headers` reads are the same object and mutations stick.
 
-    Holding the `HeaderMap` keeps only the headers alive, not the response, which caches its body
-    (measured over 10MB bodies: holding 40 or 150 maps peaked at ~100MB RSS against ~85MB for
-    holding nothing, while holding 40 responses peaked at ~470MB). It reads fine from any thread
-    and after the client has closed.
+    Holding the raw headers keeps only the headers alive, not the response's body. It reads fine
+    from any thread and after the client has closed.
     """
 
     def __init__(self, raw_headers: _HeaderItems) -> None:  # pylint: disable=super-init-not-called
@@ -245,6 +233,6 @@ class _LazyHeaders(CaseInsensitiveDict):
     def __reduce_ex__(self, protocol: SupportsIndex) -> str | tuple[Any, ...]:
         # `pickle`/`copy` look this up on the class, which `__getattr__` never sees, so
         # materialize first: they then capture a plain `CaseInsensitiveDict`, never the
-        # `HeaderMap` (`object`'s, since `super()` no longer applies once the class has changed).
+        # raw headers (`object`'s, since `super()` no longer applies once the class has changed).
         _ = self._store
         return object.__reduce_ex__(self, protocol)

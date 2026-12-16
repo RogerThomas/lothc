@@ -1,9 +1,9 @@
 """lothc's TLS settings against a real HTTPS server (`_tls_server.py`, certs minted by `trustme`).
 
 Every setting gets a success case *and* a negative control that fails without it, so a setting
-lothc silently stopped passing to pyreqwest would fail here rather than pass unnoticed (which a
+lothc silently stopped passing to the transport would fail here rather than pass unnoticed (which a
 plain-HTTP request, never doing a handshake, cannot catch). Each negative control matches the
-TLS alert/verification failure pyreqwest (rustls) reports, so it can't pass for an unrelated
+TLS alert/verification failure rustls reports, so it can't pass for an unrelated
 reason like a refused connection.
 """
 
@@ -332,8 +332,7 @@ def test_sync_identity_pem_works_with_danger_accept_invalid_certs(
 
 
 # Checked when the client is opened, not on the first HTTPS request, so a plain-HTTP client fails
-# too. Any message will do (it is pyreqwest's), but the type is a plain `ValueError`, never
-# pyreqwest's own `BuilderError`.
+# too. Any message will do (it is rustls's), but the type is a plain `ValueError`.
 @pytest.mark.parametrize(
     "case", ["no-pem", "cert-only", "key-only", "other-key", "public-key-section"]
 )
@@ -504,7 +503,7 @@ def test_sync_min_tls_version_below_what_rustls_supports_allows_every_version(
 
 # A range leaving rustls no version (a TLS 1.0/1.1 maximum, or a minimum above the maximum) fails
 # before any request, even on a plain-HTTP client, when it is opened: a plain `ValueError` with
-# pyreqwest's message, never pyreqwest's own `BuilderError`.
+# the builder's message.
 @pytest.mark.parametrize(
     ("min_tls_version", "max_tls_version"),
     [(None, "TLSv1.0"), (None, "TLSv1.1"), ("TLSv1.0", "TLSv1.1"), ("TLSv1.3", "TLSv1.2")],
@@ -566,17 +565,6 @@ async def test_http2_over_tls_falls_back_to_http1_via_alpn(
         base_url=https_base_url, root_certificates=[tls_ca_pem], http2=True
     ) as client:
         result = (await client.get("items/7", into=dict)).data
-
-    assert result == {"id": 7, "name": "item-7"}
-
-
-def test_sync_http2_over_tls_falls_back_to_http1_via_alpn(
-    https_base_url: str, tls_ca_pem: bytes
-) -> None:
-    with SyncHTTPClient(
-        base_url=https_base_url, root_certificates=[tls_ca_pem], http2=True
-    ) as client:
-        result = client.get("items/7", into=dict).data
 
     assert result == {"id": 7, "name": "item-7"}
 

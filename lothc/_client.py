@@ -31,18 +31,15 @@ from ._errors import HTTPResponseError, RequestInfo
 from ._raises import _resolve_raises
 from ._response import Response
 from ._settings import (
-    NativeMode,
     RequestHook,
     RetryAttempt,
     TlsVersion,
     _retry_method_set,
     _retry_status_set,
     _TransportSettings,
-    _uses_native_transport,
 )
 from ._sse import SSEEvent
 from ._transport_native import _NativeTransport
-from ._transport_pyreqwest import _PyreqwestTransport
 from ._types import AuthProvider, Form, Headers, JSONPayload, Params, TypedHeaders
 
 
@@ -60,16 +57,14 @@ class HTTPClient:
         "OPTIONS",
     })
     _default_retry_statuses: ClassVar[frozenset[int]] = frozenset({429, 500, 502, 503, 504})
-    # Whether the native transport speaks HTTP/2: `native="auto"` keeps it for `http2=True`.
-    _native_http2: ClassVar[bool] = True
 
     _settings: _TransportSettings
-    _transport: _PyreqwestTransport | _NativeTransport
+    _transport: _NativeTransport
 
     # Not a @dataclass, unlike most classes here (style-guide.md §1): the constructor takes the
-    # client's *settings*, while the transport's pyreqwest client only exists between entering
-    # and exiting, and is rebuilt from those settings on every entry, since a pyreqwest builder
-    # can only be built once. That also means one client can be entered again after it exits.
+    # client's *settings*, while the transport's connection pool only exists between entering
+    # and exiting, and is rebuilt from those settings on every entry. That also means one client
+    # can be entered again after it exits.
     # Every "local" pylint counts here is a keyword setting, not working state.
     def __init__(  # pylint: disable=too-many-locals
         self,
@@ -109,7 +104,6 @@ class HTTPClient:
         pool_idle_timeout: float | None = None,
         pool_max_idle_per_host: int | None = None,
         pool_timeout: float | None = None,
-        native: NativeMode = "auto",
         raise_for_status: bool = True,
         raises: type[HTTPResponseError[Any]]
         | Sequence[type[HTTPResponseError[Any]]] = HTTPResponseError,
@@ -157,7 +151,7 @@ class HTTPClient:
         trusting a custom/internal CA and mTLS respectively. `danger_accept_invalid_certs`
         disables certificate validation entirely — insecure, for local/test use only.
         `max_connections`/`pool_idle_timeout`/`pool_max_idle_per_host`/`pool_timeout` tune the
-        underlying connection pool; leave them `None` to keep pyreqwest's own defaults.
+        underlying connection pool; leave them `None` to keep reqwest's defaults.
 
         `user_agent` sets the `User-Agent` header every request sends, `python-lothc/<version>`
         by default (a per-request `headers=` still overrides it). `no_proxy` lists hosts that
@@ -168,11 +162,8 @@ class HTTPClient:
         DNS for them (the URL's port is still used); `local_address` is the source IP to connect
         from; `tcp_keepalive` (seconds) turns on TCP keepalive probes for idle connections.
 
-        `native` picks the transport. `"auto"` (the default) uses lothc's native transport, about
-        twice as fast on `get(into=Struct)` in lothc's benchmarks. `"off"` always uses pyreqwest;
-        `"on"` always uses native. `lothc.testing`'s mocker intercepts either. On Windows, entering
-        a native client raises `NotImplementedError` on an event loop that is neither asyncio's
-        `ProactorEventLoop` (the default) nor has `add_reader`.
+        On Windows, entering a client raises `NotImplementedError` on an event loop that is
+        neither asyncio's `ProactorEventLoop` (the default) nor has `add_reader`.
 
         `raises` is the `HTTPResponseError` subclass, or sequence of them, a 4xx/5xx may be raised
         as (each verb's own `raises=` replaces it): the first, in order, whose `status=` covers the
@@ -224,16 +215,9 @@ class HTTPClient:
             pool_idle_timeout=pool_idle_timeout,
             pool_max_idle_per_host=pool_max_idle_per_host,
             pool_timeout=pool_timeout,
-            native=native,
             retry_methods=_retry_method_set(retry_methods, self._default_retry_methods),
         )
-        # `native=`, or the private test-only `LOTHC_TRANSPORT`, which wins over it.
-        transport = (
-            _NativeTransport
-            if _uses_native_transport(self._settings, native_http2=self._native_http2)
-            else _PyreqwestTransport
-        )
-        self._transport = transport(
+        self._transport = _NativeTransport(
             self._settings,
             bearer_token,
             bearer_auth,
@@ -1616,11 +1600,10 @@ class HTTPClient:
         URL for a multi-GB file) — much lower peak memory than `get()` for big bodies.
 
         Returns a `Response` like `get()`. With no `dest`, streams the body into one pre-grown
-        buffer and `.data` is the `bytes` — still O(body size) memory, but about two-thirds of
-        what `get()` peaks at (measured: 105MB vs 154MB for a 50MB body), since `get()` goes
-        through pyreqwest's own `.bytes()`. Pass `dest` to stream straight to a file instead —
-        memory then stays O(chunk size) regardless of how large the body is, and `.data` is
-        `dest` as a `Path`. `.elapsed` runs until the whole body has been read.
+        buffer and `.data` is the `bytes` — still O(body size) memory. Pass `dest` to stream
+        straight to a file instead — memory then stays O(chunk size) regardless of how large the
+        body is, and `.data` is `dest` as a `Path`. `.elapsed` runs until the whole body has
+        been read.
 
         Raises `HTTPResponseError` on a 4xx/5xx response, unless `raise_for_status` (this call's,
         else the client's) is `False`: the `Response` then comes back, with nothing written to

@@ -1,11 +1,11 @@
 """A per-call `timeout=` at its edges, on the buffered verbs and as the streaming verbs' total cap.
 
-It goes to pyreqwest as a `timedelta`, so it is rounded to the microsecond: anything under half a
-microsecond either side of zero is zero, and a NaN, infinite or out-of-range value fails to become
-one. A negative `timedelta` can't become a Rust `Duration`. The deadline itself is tokio's, which
-rounds it up to the end of its millisecond: a zero timeout is not expired on arrival but leaves
-the request whatever is left of that millisecond, enough for a quick exchange, rarely for a
-slower one, never for one that takes longer than a millisecond.
+It goes to the transport as a `timedelta`, so it is rounded to the microsecond: anything under
+half a microsecond either side of zero is zero, and a NaN, infinite or out-of-range value fails to
+become one. A negative `timedelta` can't become a Rust `Duration`. The deadline is rounded up to
+the end of its millisecond, as tokio's timer rounds reqwest's: a zero timeout is not expired on
+arrival but leaves the request whatever is left of that millisecond, enough for a quick exchange,
+rarely for a slower one, never for one that takes longer than a millisecond.
 """
 
 import math

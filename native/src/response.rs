@@ -1,5 +1,5 @@
-//! What a finished exchange becomes: exactly what lothc's pyreqwest path returns or raises, built
-//! in one pass from lothc's own classes and helpers (handed over as `glue`).
+//! What a finished exchange becomes: what a lothc verb returns or raises, built in one pass from
+//! lothc's own classes and helpers (handed over as `glue`).
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
@@ -300,8 +300,8 @@ impl Glue {
         PyTuple::new(py, [status.into_pyobject(py)?.into_any(), headers.into_any(), version.bind(py).clone().into_any()])
     }
 
-    /// What lothc's pyreqwest path returns (a `Response`, or a deferred error response for a
-    /// 4xx/5xx with `defer_error`) or raises for this exchange.
+    /// What the verb returns (a `Response`, or a deferred error response for a 4xx/5xx with
+    /// `defer_error`) or raises for this exchange.
     pub(crate) fn outcome<'py>(
         &self,
         py: Python<'py>,

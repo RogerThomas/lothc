@@ -94,21 +94,14 @@ def _differing_implementations() -> dict[str, str]:
         "_NativeTransport.open": native_pool_lifecycle,
         "_NativeTransport.close": native_pool_lifecycle,
         "_NativeTransport.__post_init__": (
-            "the sync native transport refuses `http2=True` (`_reject_unported_settings`) until "
-            "it speaks HTTP/2; the async one does"
+            "the sync transport refuses `http2=True` (`_reject_sync_http2`): its pool speaks "
+            "HTTP/1.1 only; the async one does both"
         ),
         "_NativeStreamSource._open_current": awaits_the_native_stream,
         "_NativeStreamSource._read_chunk": awaits_the_native_stream,
         "_NativeStreamSource._open": stops_retrying_once_abandoned,
         "_NativeStreamSource.open": idle_limit_while_opening,
-        "_PyreqwestStreamSource._open": stops_retrying_once_abandoned,
-        "_PyreqwestStreamSource.open": idle_limit_while_opening,
         "_native_answer": awaits_the_native_future,
-        "_build_form": (
-            "async describes its parts for an async client (`async_client=True`), which may "
-            "stream a file part from an async iterable; a sync client has no loop to pull one "
-            "on, so it refuses one with `TypeError` instead"
-        ),
         "_resolved": (
             "async awaits an `async def` matcher's or handler's result; a sync request can't, "
             "so it raises `TypeError` for one instead"
@@ -133,7 +126,6 @@ def _one_sided_methods() -> dict[str, str]:
     return {
         "OAuthProvider._get_lock": "the lazy per-loop `asyncio.Lock` (see `__call__`)",
         "_NativeStreamSource.abandon": abandon,
-        "_PyreqwestStreamSource.abandon": abandon,
         "_StreamSource.abandon": abandon,
     }
 
@@ -375,15 +367,13 @@ def test_implementation_pairs_were_discovered() -> None:
         "HTTPClient.get",
         "HTTPClient.__enter__",
         "HTTPClient.post",
-        "_PyreqwestTransport.send",
-        "_PyreqwestTransport.open",
         "_NativeTransport.send",
         "_NativeTransport.send_headers_only",
+        "_NativeTransport._reauthenticated",
+        "_NativeStreamSource._attempt",
         "_retried",
-        "_ReauthMiddleware.__call__",
         "OAuthProvider._renew",
-        "_send",
-        "_attach_body",
+        "_dispatch",
     } <= labels
 
 

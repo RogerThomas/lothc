@@ -70,11 +70,10 @@ re-derive them each time. `style-guide.md` has the full detail and worked exampl
 
 ## Project-specific (lothc's own, beyond general Python style)
 
-- **`lothc`'s public API (including `lothc.testing`) never exposes a pyreqwest type** — no
-  pyreqwest class a caller has to import, construct, or receive, and no builder pattern for
-  anything public-facing. Wrap it in a plain lothc-native dataclass instead (see `MockRequest`/
-  `MockResponse` in `lothc/testing.py` for the pattern). See `CLAUDE.md`'s dev notes for the full
-  reasoning and history.
+- **`lothc`'s public API (including `lothc.testing`) never exposes a `lothc._native` type** — no
+  transport class a caller has to import, construct, or receive, and no builder pattern for
+  anything public-facing. Wrap it in a plain lothc dataclass instead (see `MockRequest`/
+  `MockResponse` in `lothc/testing.py` for the pattern).
 - **Overload-pairs over a single generic-with-cast signature** for the main client's verb methods
   — see `style-guide.md` and `CLAUDE.md`'s "Architecture" section for why.
 - **basedpyright strict mode is the contract.** Every change must pass `task typecheck` with zero

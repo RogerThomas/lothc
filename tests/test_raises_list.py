@@ -1,7 +1,7 @@
 """`raises=` as a list of classes keyed by `status=`: which class a 4xx/5xx is raised as, what its
 `.problem` and `.parse_error` are, and the `TypeError`s for a list with an unreachable entry.
 
-The bodies come from the mocker, which runs through each transport's own request code."""
+The bodies come from the mocker, which runs through the transport's own request code."""
 
 import pickle
 from collections.abc import AsyncGenerator, Generator

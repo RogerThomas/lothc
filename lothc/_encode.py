@@ -29,12 +29,10 @@ def _pydantic_by_alias(model: BaseModel) -> bool:
 def _encode_params(params: Params) -> Mapping[str, _QueryValue]:
     """Turns any `Params` (`Mapping[str, _QueryValue]`, pydantic `BaseModel`, or msgspec `Struct`)
     into a plain `Mapping` the way a real request's query string would be encoded (non-`None`
-    values only) — shared by `_apply_params` and `lothc.testing`'s mock query matching. A
-    plain-`Mapping` input is returned as-is (no copy) — nothing here mutates it, and both real
-    callers either flatten it into a fresh structure of their own (`_apply_params`'s
-    `_query_pairs`) or hand it straight to pyreqwest's own `Url.parse_with_params`
-    (`lothc.testing`'s `_query_param_match_values`), so there's nothing to gain from forcing a
-    fresh `dict` here too."""
+    values only) — shared by the transport and `lothc.testing`'s mock query matching. A
+    plain-`Mapping` input is returned as-is (no copy) — nothing here mutates it, and every caller
+    either hands it to the native side as is or flattens it into a fresh structure of its own
+    (`_query_pairs`), so there's nothing to gain from forcing a fresh `dict` here too."""
     match params:
         case BaseModel():
             return {
@@ -58,10 +56,10 @@ def _encode_params(params: Params) -> Mapping[str, _QueryValue]:
 def _exact_query_value(
     value: str | int | float | bool,  # noqa: FBT001 — a query value, not a flag
 ) -> str | int | float | bool:
-    """`value` as pyreqwest's query/form encoder must get it to send it exactly: an `int` outside
-    the signed 64-bit range as its own digits (pyreqwest turns one into a float, so `2**63` went
-    out as `9.223372036854776e18`), anything else unchanged. A `bool` is an `int` in range, so it
-    still goes out as `true`/`false`.
+    """`value` as the query/form encoder must get it to send it exactly: an `int` outside the
+    signed 64-bit range as its own digits (never a float, such as `9.223372036854776e18` for
+    `2**63`), anything else unchanged. A `bool` is an `int` in range, so it still goes out as
+    `true`/`false`.
 
     >>> [_exact_query_value(v) for v in (2**63, -(2**63) - 1, 2**63 - 1, True, 1.5, "a")]
     ['9223372036854775808', '-9223372036854775809', 9223372036854775807, True, 1.5, 'a']
@@ -72,18 +70,12 @@ def _exact_query_value(
 
 
 def _query_pairs(params: Mapping[str, _QueryValue]) -> list[tuple[str, str | int | float | bool]]:
-    """Expands an `_encode_params`-normalized `Params` mapping into the flat list-of-pairs shape
-    pyreqwest's `RequestBuilder.query()` actually needs to produce a repeated query key on the
-    wire — confirmed live that `.query()` raises `pyreqwest.exceptions.BuilderError: unsupported
-    value` if a `Mapping`'s own value is itself a `list`/`tuple`, even though
-    `Url.parse_with_params` (used by `lothc.testing`'s own `_query_param_match_values` instead)
-    happily accepts that exact shape (either spelling) and expands it correctly — a genuine
-    inconsistency between the two pyreqwest APIs, not something to build on. A flat
-    `Sequence[tuple[str, QueryPrimitive]]` works for `.query()`, so that's the shape used here. A
-    `list`/`tuple` value means "repeat this query param once per element" — see `Params`'s own
-    doc comment above. Every value goes through `_exact_query_value`, so an `int` too big for
-    64 bits isn't sent as a float. Shared by `params=`, `data=` and `lothc.testing`'s `params=`
-    matching, so all three agree on every value's wire string."""
+    """Expands an `_encode_params`-normalized `Params` mapping into a flat list of pairs, a
+    repeated query key appearing once per value. A `list`/`tuple` value means "repeat this query
+    param once per element" — see `Params`'s own doc comment. Every value goes through
+    `_exact_query_value`, so an `int` too big for 64 bits isn't sent as a float. Shared by
+    `params=`, `data=` and `lothc.testing`'s `params=` matching, so all three agree on every
+    value's wire string."""
     pairs: list[tuple[str, str | int | float | bool]] = []
     for name, value in params.items():
         # A tuple of types, not `list | tuple`: ~100ns faster per value, on every request's params.

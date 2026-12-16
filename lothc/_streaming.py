@@ -339,10 +339,9 @@ def _drain_stream_chunks(
 ) -> None:
     """Worker-thread target for `_interruptible_chunk_iter` — owns the entire exchange itself
     (opening it, the status check, `on_head`, the read loop, and its own eventual close), never
-    the calling thread. Confirmed via spike: closing a pyreqwest streamed response does NOT
-    cancel an in-flight `read_chunk()` on another thread — it blocks the calling thread until
-    that read resolves. So the thread that does the blocking reads must also be the one that
-    opens and closes the exchange, sequentially, or cleanup itself becomes the new hang.
+    the calling thread. Closing a stream doesn't cancel an in-flight blocking read on another
+    thread, so the thread that does the blocking reads must also be the one that opens and closes
+    the exchange, sequentially, or cleanup itself becomes the new hang.
 
     `head_sink` gets the response's status line and headers before any chunk is queued, so the
     queue hand-off orders it ahead of the consumer's first `get()`. The exchange is opened in
@@ -384,7 +383,7 @@ def _interruptible_chunk_iter(
     opens the response). Time the caller spends between chunks isn't counted: the clock
     restarts when the caller asks for the next one.
 
-    That read (pyreqwest's `read_chunk()`, the native pool's `poll(2)`) blocks the calling thread
+    That read (the native pool's `poll(2)`) blocks the calling thread
     with no way to interrupt it from Python — CPython only converts SIGINT into
     `KeyboardInterrupt` on the main thread while it's executing Python bytecode. Running the
     read loop on a daemon worker thread (via `_drain_stream_chunks`) and having the main thread

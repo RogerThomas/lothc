@@ -1,5 +1,5 @@
-//! The wire request, built exactly as lothc's pyreqwest path builds it, so both transports put the
-//! same bytes on the wire. The order of operations is pyreqwest 0.15's and reqwest 0.13's:
+//! The wire request, built exactly as pyreqwest 0.15 has reqwest 0.13 build it, so lothc puts the
+//! same bytes on the wire as they do. The order of operations is theirs:
 //!
 //! 1. the URL: `base_url.join(path)` (RFC 3986, the `url` crate), else `Url::parse(path)`, then
 //!    any `user:pass@` taken out of it as a basic-auth header (reqwest's `RequestBuilder::new`);
@@ -283,14 +283,14 @@ enum Scalar<'a, 'py> {
     Str(&'a str),
     Bool(bool),
     Int(i64),
-    /// An `int` outside i64, sent as its own `str()`, as `_exact_query_value` gives pyreqwest.
+    /// An `int` outside i64, sent as its own `str()`, as `_exact_query_value` writes it.
     Digits(&'a Bound<'py, PyAny>),
     Float(f64),
 }
 
 /// A query value as pyreqwest's `QueryVal` extracts one: `bool`, then an `i64`, then an `f64`,
-/// then `str`, except that an `int` beyond i64 goes out as its digits, not a float, as the
-/// pyreqwest transport's `_exact_query_value` makes it. The common types are checked directly
+/// then `str`, except that an `int` beyond i64 goes out as its digits, not a float, as
+/// `_exact_query_value` (`_encode.py`) makes it. The common types are checked directly
 /// first; the fallbacks are pyo3's own extractions, so `__index__`/`__float__` objects behave as
 /// they do there (only a real `int` gets the exact digits, as in `_exact_query_value`).
 fn scalar<'a, 'py>(value: &'a Bound<'py, PyAny>) -> Option<Scalar<'a, 'py>> {
@@ -391,6 +391,17 @@ fn append_pairs<T: Target>(
         append_query_value(serializer, query_key(&key, context)?, &value, context)?;
     }
     Ok(())
+}
+
+/// `query` as a request's URL would carry it (`append_pairs`), for `lothc.testing`'s `params=`;
+/// a value a request's builder would refuse is a `ValueError` here too.
+pub(crate) fn query_string(query: &Bound<'_, PyAny>) -> PyResult<String> {
+    let mut serializer = Serializer::new(String::new());
+    match append_pairs(&mut serializer, query, "query") {
+        Ok(()) => Ok(serializer.finish()),
+        Err(QueryFailure::Invalid(error)) => Err(error),
+        Err(QueryFailure::Unsupported) => Err(PyValueError::new_err(format!("Invalid query value: {query}"))),
+    }
 }
 
 fn header_name(key: &Bound<'_, PyAny>) -> PyResult<HeaderName> {
@@ -706,16 +717,7 @@ impl ClientConfig {
                     set_request_headers(&mut defaults, &mut own, content_type)?;
                     self.copyable(Bytes::copy_from_slice(body.cast::<PyBytes>()?.as_bytes()), keep_seen)
                 }
-                BODY_JSON => {
-                    let bytes = match crate::json::plain(body) {
-                        Some(bytes) => bytes,
-                        None => {
-                            let value: serde_json::Value = pythonize::depythonize(body)?;
-                            serde_json::to_vec(&value).map_err(|e| PyValueError::new_err(e.to_string()))?
-                        }
-                    };
-                    self.copyable(Bytes::from(bytes), keep_seen)
-                }
+                BODY_JSON => self.copyable(Bytes::from(crate::json::body(body)?), keep_seen),
                 BODY_FORM => {
                     let mut serializer = Serializer::new(String::new());
                     match append_pairs(&mut serializer, body, "form") {

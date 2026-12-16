@@ -3,7 +3,6 @@
 `request_hook=` yields for each attempt."""
 
 import inspect
-import os
 from collections.abc import (
     Callable,
     Collection,
@@ -112,10 +111,10 @@ def _retry_method_set(
 ) -> frozenset[str]:
     """`retry_methods` as the upper-case set the middleware compares `request.method` against.
 
-    Upper-cased because pyreqwest reports methods upper-case, so `{"get"}` used to match nothing
-    and silently turned retries off. `None` means the idempotent defaults, but an *empty* set now
-    means "retry nothing", as written: it used to fall back to the defaults too, via `or`. Not
-    typed `Collection[str]`, which a bare `"GET"` satisfies and would split into `{"G", "E", "T"}`.
+    Upper-cased because requests report their methods upper-case, so `{"get"}` would match
+    nothing and silently turn retries off. `None` means the idempotent defaults; an *empty* set
+    means "retry nothing", as written. Not typed `Collection[str]`, which a bare `"GET"`
+    satisfies and would split into `{"G", "E", "T"}`.
 
     >>> sorted(_retry_method_set(["get", "Post"], frozenset({"GET"})))
     ['GET', 'POST']
@@ -176,18 +175,12 @@ def _validate_max_retries(max_retries: int) -> None:
 
 
 type TlsVersion = Literal["TLSv1.0", "TLSv1.1", "TLSv1.2", "TLSv1.3"]
-"""A TLS version for `min_tls_version`/`max_tls_version`. lothc's own alias rather than
-pyreqwest's identical one, so no pyreqwest name appears anywhere in lothc's public signatures."""
-
-type NativeMode = Literal["auto", "off", "on"]
-"""Which transport a client uses: `"auto"`, lothc's native transport where it supports the
-settings (not `http2=True` on `SyncHTTPClient`), pyreqwest otherwise; `"off"`, always pyreqwest;
-`"on"`, always native, refusing `SyncHTTPClient`'s `http2=True` with `NotImplementedError`."""
+"""A TLS version for `min_tls_version`/`max_tls_version`."""
 
 
 def _is_joinable_base_url(base_url: str) -> bool:
-    """Whether pyreqwest accepts `base_url`: no query or fragment, and a path that's empty or
-    ends in `/`.
+    """Whether `base_url` can be joined with a path: no query or fragment, and a path that's
+    empty or ends in `/`.
 
     >>> [_is_joinable_base_url(u) for u in ("http://h", "http://h/api/", "http://h/api")]
     [True, True, False]
@@ -200,8 +193,8 @@ def _is_joinable_base_url(base_url: str) -> bool:
 
 @dataclass(slots=True, kw_only=True)
 class _TransportSettings:  # pylint: disable=too-many-instance-attributes
-    """Everything a client needs to (re)build its pyreqwest client on entry. Held by both clients
-    so the configuration lives in one place, `_configure_client_builder`, for both. A plain record
+    """Everything a client needs to (re)build its transport's pool on entry. Held by both clients
+    so the configuration lives in one place. A plain record
     of the constructor's transport settings, one field each, which is why it's over pylint's
     attribute limit: that rule is aimed at classes with behaviour, and splitting this into
     sub-records would only move the same fields one attribute access further away."""
@@ -238,18 +231,15 @@ class _TransportSettings:  # pylint: disable=too-many-instance-attributes
     pool_idle_timeout: float | None
     pool_max_idle_per_host: int | None
     pool_timeout: float | None
-    native: NativeMode
 
     def __post_init__(self) -> None:
-        # pyreqwest's own rule, checked here so a bad `base_url` fails at construction rather than
-        # on entry: without the trailing slash, a relative path would replace the last segment.
+        # Checked at construction rather than on entry: without the trailing slash, a relative
+        # path would replace the last segment.
         if self.base_url is not None and not _is_joinable_base_url(self.base_url):
             raise ValueError("base_url must end with a trailing slash '/'")
         # `no_proxy` is an exclusion list on `proxy`; with no proxy it would silently do nothing.
         if self.no_proxy is not None and self.proxy is None:
             raise ValueError("'no_proxy' needs a 'proxy' to exclude hosts from")
-        if self.native not in ("auto", "off", "on"):
-            raise ValueError(f"'native' must be 'auto', 'off' or 'on', not {self.native!r}")
         _validate_max_retries(self.max_retries)
         _validate_retry_rule(self.retry_rule)
         _validate_request_hook(self.request_hook)
@@ -257,7 +247,7 @@ class _TransportSettings:  # pylint: disable=too-many-instance-attributes
 
 @cache
 def _default_user_agent() -> str:
-    """lothc's own `User-Agent`, so requests don't go out under pyreqwest's name.
+    """lothc's own `User-Agent`, `python-lothc/<version>`.
 
     Read lazily and once: package metadata isn't free, and not every import opens a client.
     """
@@ -265,29 +255,3 @@ def _default_user_agent() -> str:
         return f"python-lothc/{_distribution_version('lothc')}"
     except PackageNotFoundError:  # pragma: no cover — a vendored copy with no installed metadata
         return "python-lothc"
-
-
-def _uses_native_transport(settings: _TransportSettings, *, native_http2: bool) -> bool:
-    """Whether a client being constructed gets the native transport, per its `native=` mode (see
-    `NativeMode`), unless the private, test-only override `LOTHC_TRANSPORT` is `native` (as if
-    `"on"`) or `pyreqwest` (as if `"off"`), which wins over the argument. Read once per client
-    (never per request); any other override value is ignored. `native_http2`: whether the
-    client's native transport speaks HTTP/2 (the async one does, the sync one not yet).
-
-    The override exists so `task test-native`/`task test-pyreqwest` run every test on one
-    transport with none changed, which is why it wins. Not documented for users. A test that
-    picks a transport itself must unset it.
-    """
-    mode = settings.native
-    match os.environ.get("LOTHC_TRANSPORT"):
-        case "native":
-            mode = "on"
-        case "pyreqwest":
-            mode = "off"
-        case _:
-            pass
-    if mode == "off":
-        return False
-    # `"auto"` never raises for a supported configuration, so it leaves HTTP/2 to pyreqwest where
-    # native doesn't speak it.
-    return mode == "on" or native_http2 or not settings.http2

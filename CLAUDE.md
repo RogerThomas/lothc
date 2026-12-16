@@ -1,10 +1,9 @@
 # CLAUDE.md
 
 `lothc` ("Lord Of The Http Clients") is a typed HTTP client: `HTTPClient` (async) and
-`SyncHTTPClient` (sync), on lothc's own native transport (the default) or
-[pyreqwest](https://github.com/MarkusSintonen/pyreqwest), with pydantic and msgspec as optional
-extras (`lothc/_compat.py`) for decoding and encoding. lothc must work with neither, either or both
-installed.
+`SyncHTTPClient` (sync), on lothc's own Rust transport (`native/`) on Linux, macOS and Windows,
+with pydantic and msgspec as optional extras (`lothc/_compat.py`) for decoding and encoding.
+lothc must work with neither, either or both installed.
 
 This file records decisions and the *why*, tersely. Don't add narrative or anything the code,
 a docstring or a test already says.
@@ -15,8 +14,8 @@ a docstring or a test already says.
 - Lint / format / type-check: `task lint` / `task format` / `task typecheck`; everything CI
   runs: `task check`
 - Tests: `task test`, one test: `task test-one -- tests/test_foo.py::test_bar`, doctests:
-  `task test-doctests`, every test on one transport: `task test-native` / `task test-pyreqwest`.
-  Pass `PYTEST_PROFILE=agent` for concise output; re-run a failure with `PYTEST_PROFILE=dev`.
+  `task test-doctests`. Pass `PYTEST_PROFILE=agent` for concise output; re-run a failure with
+  `PYTEST_PROFILE=dev`.
 - Pre-commit (`prek`, a drop-in for `pre-commit`): `task precommit-install`, `task precommit`
 - Benchmarks: `task bench-check` (working tree, before/after via `-- --against <hash>`),
   `task asv-*` (across git history), `task bench-codspeed` (the CI CodSpeed suite)
@@ -54,9 +53,8 @@ a docstring or a test already says.
 - **CI:** 3.13/3.14/3.15 plus free-threaded 3.14t/3.15t with `PYTHON_GIL=0` (lothc shares
   state across threads, and users share a client across threads), and `test-no-extras` with
   pydantic/msgspec uninstalled. The `perf` group's clients stay out of `dev`: one has no
-  free-threaded wheel. Each of those runs the suite once per transport, forced with
-  `LOTHC_TRANSPORT` (`"auto"` would pick native for most clients), and `test-platforms` adds
-  Linux Arm, macOS Arm and Intel, and Windows on 3.14. macOS runners turn timer
+  free-threaded wheel. `test-platforms` adds Linux Arm, macOS Arm and Intel, and Windows on
+  3.14. macOS runners turn timer
   coalescing off, or a 0.02s sleep takes ~0.08s.
 - **README.md uses absolute URLs only**, since it's the PyPI description.
 - **Check the sdist's file list after a packaging change**: a default once shipped the whole repo.
@@ -68,26 +66,25 @@ a docstring or a test already says.
 - **Only if someone asks:** request/response hooks, a generic `request()`, streaming uploads,
   status/headers on the streaming verbs, cookie-jar access.
 - **Deliberately not exposed:** per-algorithm compression toggles, `interface`, `tcp_nodelay`,
-  `referer`, CRLs, a final URL on `Response` (pyreqwest has none).
+  `referer`, CRLs, a final URL on `Response`.
 
 ## Architecture
 
 - **`lothc/` is split by concern**, imports running one way: types, headers, decode, errors,
-  response, raises, encode, then form/streaming/SSE/settings/retry, then the two transports, then
+  response, raises, encode, then form/streaming/SSE/settings/retry, then the transport, then
   `_client.py` and `_sync_client.py`. `lothc/_oauth.py` is built *on* the client.
 - **Top-level names are unique across `lothc/`**: the parity test pairs twins by name across
   modules.
 - **A `_` name is private to the package, not the module**: basedpyright's private-usage and
   unused-function rules are off for `lothc/` only, and pylint's `duplicate-code` is off, since the
   verbs' argument lists repeat by design.
-- **Clients over transports.** The clients keep the public API; a transport (pyreqwest or native)
-  does auth, sending, status checks, decoding and streaming. Each verb returns the transport's
-  call directly, with no wrapper coroutine.
-- **The two clients, and the two transports, are near-mirrors**; implement every feature on both.
-  `tests/test_sync_async_parity.py` compares their signatures and bodies, with reasoned
-  allowlists.
-- **Clients are context managers**, and the pyreqwest client exists only while one is open, so
-  no pyreqwest type ever appears in the public API (`tests/test_public_api.py` checks).
+- **Clients over a transport.** The clients keep the public API; the transport
+  (`_transport_native.py`) does auth, sending, status checks, decoding and streaming. Each verb
+  returns the transport's call directly, with no wrapper coroutine.
+- **The two clients, and the async and sync transports, are near-mirrors**; implement every
+  feature on both. `tests/test_sync_async_parity.py` compares their signatures and bodies, with
+  reasoned allowlists.
+- **Clients are context managers**: the connection pool exists only while one is open.
 
 ## Code style
 
@@ -108,16 +105,12 @@ or editing Python here.
 - **Proxy tests call `clear_proxy_variables`**: reqwest applies a developer's `HTTP_PROXY` to
   loopback too.
 - **`tests/test_wire_format.py` is the wire contract** (request line, header order and casing,
-  body). Regenerate a value only for a deliberate change.
+  body, and every hop and retry an HTTP proxy sees), and `tests/test_mocker_transport.py` pins what
+  a mock sees of each request shape. Regenerate a value only for a deliberate change.
 - **TLS tests use a real HTTPS server** (`trustme`), and pin the rustls failure in `match=`.
   Wording differs between platforms; CI covers Linux, macOS and Windows.
 - **Mutation runs use `python -B`**: a same-size edit restored within a second leaves a stale
   `.pyc`.
-- **`tests/test_transport_wire_parity.py` sends every case through both transports** and compares
-  what the server (or proxy) received, byte for byte. It unsets `LOTHC_TRANSPORT` first, since
-  that override would put both clients on one transport.
-- **Under `task test-native`, only the sync `http2=` refusals may fail**: anything else is a native
-  bug. CI deselects them by name (`NATIVE_DESELECT` in `ci.yml`), so add any new one there.
 - **Speed (~45s):** test servers poll at 0.01s; scale a timing pair down together, never a lone
   margin; `backoff_base=0.001` where only *that* a retry happened matters; a test below a
   default asserts a bracket, not a floor. Rejected: pytest-xdist.
@@ -127,20 +120,17 @@ or editing Python here.
   which doubled the suite's time.
 - Prefer doctests for small algorithmic functions.
 
-## Native transport
+## Transport (`native/`)
 
-- **Why it exists:** async `get(into=Struct)` runs at about 2x pyreqwest's throughput. A
+- **Why lothc has its own:** async `get(into=Struct)` runs at about 2x pyreqwest's throughput. A
   2026-10-04 reqwest binding gained only 5-12% because it kept tokio's cross-thread hop, so this
   one has none.
 - **The design:** hyper 1.12's `client::conn::http1` over sockets the asyncio loop watches,
   polled by a single-thread executor on the loop thread, with futures created in Python. Sync
   drives the same futures on the calling thread in `poll(2)` with the GIL released; a sync
   wrapper over a background loop measured 2x the CPU.
-- **Selected with `native="auto"|"off"|"on"`**, read once at construction. `"auto"` (default)
-  is native, and pyreqwest for a sync `http2=True`, so it never raises for a supported
-  configuration. `LOTHC_TRANSPORT=native|pyreqwest` is a test-only override that wins
-  over the argument, so one run covers a transport with no test changed; user docs don't
-  mention it.
+- **The only transport, on every platform** (decided 2026-12-15): there's no transport choice,
+  so no `native=` setting and no test override.
 - **Windows runs the same crate over Winsock, on asyncio's own loops** (decided 2026-12-15), with
   no I/O thread, which would bring back the cross-thread hop native exists to avoid.
   `lothc/_native_windows.py` gives the pool the loop. The default `ProactorEventLoop` has no
@@ -153,37 +143,36 @@ or editing Python here.
 - **Windows code is in `native/src/*/windows.rs`, and an addition to a POSIX item shares one of
   its lines** (`#[cfg(windows)]` mid-line): a panic location holds the file and line, so a POSIX
   line that moves changes the POSIX binary. `cmp` a macOS release build before and after.
-- **It must match pyreqwest exactly**: the same wire bytes, results and exception classes. The
-  only accepted difference is that a transport error's `str()` is a flat cause chain. Crate pins
-  follow pyreqwest 0.15.0's lockfile, and each feature uses reqwest's own crates where they exist
-  (hyper-util's proxy matcher, compression-codecs), never a hand port.
-- **Anything unported raises `NotImplementedError`** under `"on"`, never a silent difference:
-  the sync client's HTTP/2.
-- **Known differences that don't raise:**
-  - `form=` files are read on the loop thread in reads of up to 64 KiB (pyreqwest reads them off
-    it), so a slow filesystem stalls the loop.
+- **It sends what reqwest sends**: the same wire bytes, headers in the same order, the same
+  redirect hops. A transport error's `str()` is a flat cause chain. Crate pins follow reqwest's
+  crates (pyreqwest 0.15.0's lockfile), and each feature uses reqwest's own crates where they
+  exist (hyper-util's proxy matcher, compression-codecs), never a hand port.
+- **Anything unsupported raises at construction**, never a silent difference:
+  `SyncHTTPClient(http2=True)` is a `ValueError` that points to `HTTPClient`.
+- **Known limits:**
+  - `form=` files are read on the loop thread in reads of up to 64 KiB, so a slow filesystem
+    stalls the loop.
   - A sync client's expired idle connections stay open until its next request (no thread to
     reap on), and its DNS lookup isn't bounded by `connect_timeout`.
   - A sync stream never times out a slow consumer under `read_timeout`: it reads only when
-    asked, where pyreqwest's read-ahead fills and then times out.
+    asked.
   - A sync request in a blocking TCP connect sees a connection another thread freed only once
     its connect returns.
   - A request cancelled while waiting for a `max_connections` slot leaves the queue and is never
-    sent, deliberately (decided 2026-11-11): pyreqwest still sends it, so a caller who saw the
-    cancel and retried a POST would submit it twice.
+    sent, deliberately (decided 2026-11-11), so a caller who saw the cancel and retried a POST
+    can't submit it twice.
   - An async client is bound to the loop that opened it.
-  - A streamed `form=` part's plain iterator is pulled on the loop thread (pyreqwest: a tokio
-    thread), and a cancel mid-upload sends `CancelledError` into an async generator (pyreqwest
-    leaves it pending).
-  - An HTTP/2 error is classified from its own cause chain, where pyreqwest's message also holds
-    the URL, so a URL containing e.g. "timeout" doesn't turn it into a timeout.
+  - A streamed `form=` part's plain iterator is pulled on the loop thread, and a cancel
+    mid-upload sends `CancelledError` into an async generator.
+  - An HTTP/2 error is classified from its own cause chain, never the URL, so a URL containing
+    e.g. "timeout" doesn't turn it into a timeout.
   - On Windows' proactor loop, each open connection holds a pending task (`lothc-read`), which
     `asyncio.all_tasks()` lists.
 - **Redirects run in Rust; retries and re-auth in Python.** A hop's headers must be reqwest's,
   in reqwest's order, which only the same Rust calls produce. Retries wrap the whole redirect
-  chain, on both transports.
-- **Streaming shares one Python implementation with pyreqwest**: a transport supplies only a
-  chunk source. Native reads at most two chunks ahead and stops reading the socket while nobody
+  chain.
+- **Streaming is one Python implementation** (`_streaming.py`) over the transport's chunk source.
+  The transport reads at most two chunks ahead and stops reading the socket while nobody
   reads, so a slow consumer never buffers a whole body.
 - **Measured choices:** one shared deadline timer and heap (a per-request `call_later` cost
   ~1.3us); lazy headers; PGO is worth ~3% CPU per request; plain `json=` bodies written straight
@@ -191,9 +180,9 @@ or editing Python here.
   serde's `Value`; a response body copied into `bytes` once; with retries or re-auth on, the
   first exchange awaited before the retry chain, which runs only for what it can act on (~5%,
   so `_send_through_middleware` is allowlisted in the parity test).
-- **HTTP/2 is native on the async client only** (hyper's `http2` on the same executor). The sync
-  client's needs one thread to drive a connection others share (a later change), so it stays on
-  pyreqwest. One shared connection per origin, as hyper-util pools it; a timeout, cancel or early
+- **HTTP/2 is on the async client only** (hyper's `http2` on the same executor). The sync
+  client's would need one thread to drive a connection others share, so `SyncHTTPClient` refuses
+  `http2=True`. One shared connection per origin, as hyper-util pools it; a timeout, cancel or early
   stream close aborts that stream's task (RST_STREAM), never the socket. reqwest's protocol-NACK
   resend (GOAWAY NO_ERROR, REFUSED_STREAM; at most 2, cloneable bodies only, no budget in its
   default policy) runs in Rust below `_retried`. An h2 error is classified by pyreqwest's
@@ -201,20 +190,20 @@ or editing Python here.
 - **The mocker runs through native's own request code** (decided 2026-11-10), answering from
   Python handlers instead of the network, so mocked tests still see the exact request sent.
   The engine is lothc's own (`lothc/_mocking.py`, decided 2026-11-11), not a port of pyreqwest's
-  Apache-2.0 mocker; both transports check one hook, and nothing patches pyreqwest.
+  Apache-2.0 mocker.
 
 ## Decisions
 
 ### Configuration
-- **Settings are validated at construction**, including a bad `base_url`, and the pyreqwest
-  client is built on each entry, so a client is re-enterable across `asyncio.run()` calls.
+- **Settings are validated at construction**, including a bad `base_url`, and the connection pool
+  is built on each entry, so a client is re-enterable across `asyncio.run()` calls.
 - **`base_url` joining is RFC 3986**: a leading `/` drops the base's path, and an absolute URL
   overrides the base, auth included.
-- **Auth is `bearer_token`/`bearer_auth`/`basic_auth`**, one pyreqwest mechanism each, at most one.
+- **Auth is `bearer_token`/`bearer_auth`/`basic_auth`**, at most one.
 - **`max_retry_after` (60s) stops retrying instead of clamping**, leaving the caller to schedule
   from `Retry-After`; an early retry against a long wait is usually rejected again.
-- **Both transports retry in one Python loop** (`_retried`, decided 2026-11-16): pyreqwest's
-  retry middleware cost every async request ~57us, retried or not.
+- **Retries run in one Python loop** (`_retried`, decided 2026-11-16): pyreqwest's retry
+  middleware cost every async request ~57us, retried or not.
 - **Retries are bounded by settings, then decided by a rule** (decided 2026-11-16):
   `retry_statuses` and `retry_methods` say what may be retried, `max_retries` (client, or per
   call, where it also opts a verb in) how often, and `retry=` (a sync function on both clients,
@@ -265,8 +254,8 @@ or editing Python here.
 - **Dropped:** `TypedDict`/`typeguard` decoding (slower, no capability the libraries lack).
 
 ### Errors
-- **Never leak pyreqwest's exception types.** Transport errors map to `HTTPTransportError` and
-  its subclasses; a client build error is a plain `ValueError`.
+- **Never leak a transport-internal exception type.** Transport errors map to
+  `HTTPTransportError` and its subclasses; a client build error is a plain `ValueError`.
 - **Status errors stay separate from transport errors.**
 - **`raise_for_status=False` (client, or per call) returns a 4xx/5xx as a `Response` whose `.data`
   raises** (decided 2026-11-14), so an error body is never decoded into `into=` and an unhandled
@@ -274,7 +263,7 @@ or editing Python here.
   The error response is a private subclass and `Response.error` (the exception, built on first
   read) is a class-level default, so the success path costs what it did; a lazy `.data` measured
   71ns slower and held raw bodies. Streaming verbs always raise.
-- **A `BuilderError` is permanent**: never retried or reconnected.
+- **A request that can't be built is permanent**: never retried or reconnected.
 - **A body cut off partway is retried; a corrupt one isn't.**
 - **A multipart `form=` request is sent once, never retried or re-authenticated:** its streamed
   body can't be cloned, and buffering it instead means a second multipart encoder holding uploads
@@ -284,7 +273,8 @@ or editing Python here.
 - **On streaming verbs the client `timeout` is a gap limit, not a total cap**, which killed
   healthy long streams; a per-call `timeout=` is still a total cap. Sync enforces it by reading
   on a worker thread (bounded queue), since a blocked read can't be cancelled.
-- **`streamed_read_buffer_limit(1)` everywhere**, or trickling bytes are withheld until EOF.
+- **A streamed chunk is handed on as soon as it arrives**: a read buffer that waits to fill
+  withholds trickling bytes until EOF.
 - **`sse()` follows the WHATWG EventSource model** for reconnects; the client's total `timeout`
   never touches the stream. `SSEEvent.id` is a `str`, `""` when absent, as in the spec.
 - **Streaming verbs are typed `Generator`/`AsyncGenerator`**, so callers can close them early.
@@ -310,7 +300,7 @@ or editing Python here.
   reload a revoked one.
 
 ### `lothc.testing`
-- **No pyreqwest type in its public API, and no builder pattern.**
+- **No builder pattern.**
 - **Matching shares the real request path's encoding**, so a mock matches what a real request
   sends.
 - **Strict by default**, unlike pyreqwest's plugin.
@@ -321,10 +311,8 @@ Each of these was a real bug or a lost hour once.
 
 - **In the `form=` `match`, `case list()` comes before the `File` patterns**: a sequence pattern
   matches a list too, so `["a.png", b"..."]` was read as a file.
-- **`_LazyHeaders` holds pyreqwest's `HeaderMap`, not the response**: a read response caches its
-  body (40 held 10MB responses: ~470MB).
-- **`.to_bytes()`, never `bytes(x.bytes())`**, and don't convert at all when the decoder takes a
-  buffer (msgspec does; pydantic needs `bytes`).
+- **`_LazyHeaders` holds the raw headers, not the response**, which would keep its body alive
+  (40 held 10MB responses: ~470MB).
 - **On Windows a local `shutdown` wakes nobody**, neither a pending zero-byte read nor another
   thread's `WSAPoll`: a timeout, cancel or `close()` wakes the waiter itself (`cut_off`,
   `CloseWake`).
@@ -334,7 +322,7 @@ Each of these was a real bug or a lost hour once.
 - **The async idle limit wraps each chunk read, never a `yield`**, or a slow consumer looks like
   a stalled server.
 - **The mocker validates before registering** (a rule matches from the moment it's added) **and
-  applies `data=` before `headers=`** (`.body_json()` appends a Content-Type).
+  applies `data=` before `headers=`** (a JSON body sets a Content-Type the caller's replaces).
 - **OAuth:** aliased pydantic token models need `ConfigDict(validate_by_name=True)`, and the
   token-request types are `Callable[..., JSONPayload]` because a `Protocol` fails 3 of 4
   checkers.

@@ -23,7 +23,6 @@ from concurrent.futures import ThreadPoolExecutor, wait
 
 import pytest
 import trustme
-from _helpers import native_by_default
 from _proxy_server import HTTPProxy, serve_http_proxy
 from _tls_server import TLSServer, serve_tls_server, tls_server_context
 
@@ -72,14 +71,13 @@ async def _handshakes_done(server: TLSServer, count: int) -> None:
         await asyncio.sleep(0.005)
 
 
-def _sync_second_connection_done(proxy: HTTPProxy, server: TLSServer) -> None:
-    """`_handshakes_done(server, 2)` for a sync client, or for native's sync pool, which has no
-    thread to drive that handshake on and leaves it to the request that takes the connection,
-    until `proxy` has answered the second `CONNECT`, which it pools the connection after."""
-    native = native_by_default()
+def _sync_second_connection_done(proxy: HTTPProxy) -> None:
+    """`_handshakes_done(server, 2)` for a sync client, whose pool has no thread to drive that
+    handshake on and leaves it to the request that takes the connection: until `proxy` has
+    answered the second `CONNECT`, which it pools the connection after."""
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline:
-        if len(proxy.answered_tunnels if native else server.handshakes) >= 2:
+        if len(proxy.answered_tunnels) >= 2:
             return
         time.sleep(0.005)
 
@@ -402,7 +400,7 @@ def test_sync_the_connection_a_request_was_opening_when_it_took_a_freed_one_is_s
         wait([second], timeout=0.5)
         finished_before_release = second.done()
         release.set()
-        _sync_second_connection_done(proxy, https_server)
+        _sync_second_connection_done(proxy)
         pair = [pool.submit(_sync_port, client, 0.05) for _ in range(2)]
         ports = {future.result() for future in pair}
 

@@ -161,8 +161,8 @@ def test_sync_sse_does_not_reconnect_after_a_permanently_unbuildable_request(
 async def test_body_cut_short_raises_connection_error(
     client: HTTPClient, into: type[bytes | dict[str, object] | ItemModel]
 ) -> None:
-    # A Content-Length body whose connection dies early surfaces as pyreqwest's `DecodeError`,
-    # which the old catch lists missed entirely: it leaked past `except HTTPTransportError`.
+    # A Content-Length body whose connection dies early is a dropped connection, not a decode
+    # failure, so it must not leak past `except HTTPTransportError`.
     with pytest.raises(HTTPConnectionError):
         await client.get("truncated-content-length", into=into)
 
@@ -189,7 +189,7 @@ async def test_download_cut_short_raises_connection_error(client: HTTPClient) ->
 
 async def test_invalid_json_body_carries_the_stdlib_json_error(client: HTTPClient) -> None:
     # Malformed JSON is a decode failure, not a transport one, so it must not be reported as a
-    # dropped connection even though pyreqwest's own JSON error descends from its DecodeError.
+    # dropped connection.
     with pytest.raises(HTTPDecodeError) as exc_info:
         await client.get("invalid-json", into=dict)
 

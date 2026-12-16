@@ -1,7 +1,7 @@
 """asv benchmarks tracking lothc's OWN performance across its git history for `get()` vs
 `download()` against a large body -- see CLAUDE.md's `download()` design note for why this
-distinction exists (pyreqwest's default `.bytes()` path does ~3x the payload in peak memory;
-`download()` streams into one pre-grown buffer instead).
+distinction exists (`download()` streams into one pre-grown buffer, or a file, instead of
+holding the whole response).
 
 This is a *different* job than `perf.py`/`benchmarks/` (which compare lothc against other HTTP
 client libraries) -- this suite only ever benchmarks lothc against its own history, which is

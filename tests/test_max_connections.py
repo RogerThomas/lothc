@@ -1,4 +1,4 @@
-"""`max_connections`/`pool_timeout` as pyreqwest implements them (reqwest itself has no such
+"""`max_connections`/`pool_timeout` as lothc implements them (reqwest itself has no such
 limit): at most `max_connections` requests in flight at once, every origin's together, each
 waiting its turn for a slot, in the order they asked, for at most `pool_timeout` and never past
 its own timeout. A request keeps its slot through its redirects and until its body has been read,
@@ -19,7 +19,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
 import pytest
-from _helpers import arrived, closed, native_by_default, release, sync_arrived, sync_release
+from _helpers import arrived, closed, release, sync_arrived, sync_release
 
 from lothc import HTTPClient, HTTPTimeoutError, SyncHTTPClient
 
@@ -348,16 +348,6 @@ async def test_cancelling_a_request_waiting_for_a_slot_raises_cancelled_error(
         assert (await client.get("items/7")).data == b'{"id": 7, "name": "item-7"}'
 
 
-# pyreqwest keeps running a request after its caller is cancelled: `spawn_handled` drops the task's
-# `JoinHandle`, which in tokio detaches the task instead of stopping it.
-_pyreqwest_runs_cancelled_requests = pytest.mark.xfail(
-    not native_by_default(),
-    reason="pyreqwest keeps running a cancelled request in the background",
-    strict=True,
-)
-
-
-@_pyreqwest_runs_cancelled_requests
 async def test_a_request_cancelled_while_waiting_for_a_slot_is_never_sent(
     base_url: str, server_key: str
 ) -> None:
@@ -380,7 +370,6 @@ async def test_a_request_cancelled_while_waiting_for_a_slot_is_never_sent(
     assert hits == {"hits": 0}
 
 
-@_pyreqwest_runs_cancelled_requests
 async def test_a_request_cancelled_mid_response_gives_its_slot_back_at_once(
     base_url: str, server_key: str
 ) -> None:
@@ -468,7 +457,7 @@ def _open_and_close_sync(client: SyncHTTPClient) -> None:
 
 
 @pytest.mark.parametrize(("settings", "error", "message"), _unusable_limits())
-async def test_an_unusable_max_connections_or_pool_timeout_raises_as_pyreqwest_does(
+async def test_an_unusable_max_connections_or_pool_timeout_raises(
     settings: dict[str, Any], error: str, message: str
 ) -> None:
     with pytest.raises(BaseException, match=message) as exc_info:
@@ -478,7 +467,7 @@ async def test_an_unusable_max_connections_or_pool_timeout_raises_as_pyreqwest_d
 
 
 @pytest.mark.parametrize(("settings", "error", "message"), _unusable_limits())
-def test_sync_an_unusable_max_connections_or_pool_timeout_raises_as_pyreqwest_does(
+def test_sync_an_unusable_max_connections_or_pool_timeout_raises(
     settings: dict[str, Any], error: str, message: str
 ) -> None:
     with pytest.raises(BaseException, match=message) as exc_info:

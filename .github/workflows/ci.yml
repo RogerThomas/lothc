@@ -13,13 +13,6 @@ env:
   # crates (pydantic-core, cryptography) have no `ci` profile. The shipped binary is wheels.yml's.
   CARGO_PROFILE_RELEASE_LTO: "false"
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-  # Every job that runs the suite on the native transport (LOTHC_TRANSPORT=native, as
-  # `task test-native` does) leaves out these: the sync tests that need `http2=True`, which the
-  # sync native transport refuses with NotImplementedError until it speaks HTTP/2 (CLAUDE.md).
-  NATIVE_DESELECT: >-
-    --deselect tests/test_client_build.py::test_sync_http2_falls_back_to_http1_against_an_http1_only_server
-    --deselect tests/test_tls.py::test_sync_http2_over_tls_falls_back_to_http1_via_alpn
-    --deselect tests/test_http2.py::test_sync_http2_true_negotiates_http2_with_a_server_that_offers_it
 jobs:
   # Every job's rust-cache step shares one cache per OS and architecture (only pyo3 rebuilds for
   # another interpreter), saved from `main` only: a pull request's cache is invisible to every
@@ -55,14 +48,7 @@ jobs:
       # pytest's own plugins (incl. lothc.testing, an auto-loaded pytest11 plugin) already
       # imported, so their module-level code always showed as uncovered. Real coverage was 97%,
       # not ~79%.
-      # The suite on each transport, both forced, since `native="auto"` would put most clients on
-      # native; the second run is appended to the same coverage data.
       - run: uv run coverage run --rcfile=pyproject.toml -m pytest tests
-        env:
-          LOTHC_TRANSPORT: pyreqwest
-      - run: uv run coverage run --rcfile=pyproject.toml --append -m pytest tests $NATIVE_DESELECT
-        env:
-          LOTHC_TRANSPORT: native
       - run: uv run coverage xml
       # Uploaded from every matrix version so Codecov merges them into one accurate report,
       # rather than the last-finishing job's coverage silently overwriting the others'.
@@ -101,14 +87,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: uv sync --all-extras --no-default-groups --group dev
       - run: uv run --no-sync python -c "import sys; assert not sys._is_gil_enabled(), 'GIL is on'"
-      - run: uv run --no-sync pytest tests
-        env:
-          LOTHC_TRANSPORT: pyreqwest
       # The native transport shares its pools' state across threads, so a data race in it shows
       # here.
-      - run: uv run --no-sync pytest tests $NATIVE_DESELECT
-        env:
-          LOTHC_TRANSPORT: native
+      - run: uv run --no-sync pytest tests
 
   # The suite on each other platform lothc will ship wheels for, one Python version each. Tests
   # only: lint and type-checking don't vary by platform, and the `test` jobs run them.
@@ -135,17 +116,7 @@ jobs:
       # margins the timing tests keep (a developer's Mac doesn't, for a foreground process).
       - if: runner.os == 'macOS'
         run: sudo sysctl -w kern.timer.coalescing_enabled=0
-      # Forced, since `native="auto"` would put most clients on native.
       - run: uv run --no-sync pytest tests
-        env:
-          LOTHC_TRANSPORT: pyreqwest
-      # Even after a failure on pyreqwest, so each transport's result shows. bash, since
-      # PowerShell (Windows' default) doesn't split $NATIVE_DESELECT into arguments.
-      - if: ${{ !cancelled() }}
-        shell: bash
-        run: uv run --no-sync pytest tests $NATIVE_DESELECT
-        env:
-          LOTHC_TRANSPORT: native
 
   # pydantic and msgspec are optional extras, but the `test` job above always has both installed,
   # so a stray unguarded import of either would pass CI and then crash `import lothc` for anyone

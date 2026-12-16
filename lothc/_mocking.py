@@ -1,12 +1,11 @@
-"""`lothc.testing`'s mock engine, shared by both transports: the mocks a test registers, and what
-becomes of each request a client sends while a `lothc_mocker` fixture has them installed.
+"""`lothc.testing`'s mock engine: the mocks a test registers, and what becomes of each request a
+client sends while a `lothc_mocker` fixture has them installed.
 
-Each transport hands a request over as the client built it (URL, `default_headers`, auth,
-`headers=`, a `json=`/`content=` body), before its sending adds anything: pyreqwest's adds
-`_MockMiddleware` to each request it builds (`_transport_pyreqwest._mock_hook`), and the native
-pools hand each one to `_NativeMockHook` (`lothc._native.set_mock_hook`). The first mock, in the
-order they were registered, that matches it answers it; with none, it's sent for real, or, while
-strict, fails with an `AssertionError`, which nothing retries.
+The native pools hand each request to `_NativeMockHook` (`lothc._native.set_mock_hook`) as the
+client built it (URL, `default_headers`, auth, `headers=`, a `json=`/`content=` body), before its
+sending adds anything. The first mock, in the order they were registered, that matches it answers
+it; with none, it's sent for real, or, while strict, fails with an `AssertionError`, which nothing
+retries.
 """
 
 import asyncio
@@ -19,21 +18,22 @@ from dataclasses import dataclass, field
 from functools import partial
 from re import Pattern
 from typing import Any
-
-from pyreqwest.http import Url
-from pyreqwest.middleware import Next, SyncNext
-from pyreqwest.request import Request
-from pyreqwest.response import Response as RawResponse
-from pyreqwest.response import ResponseBuilder
-from pyreqwest.response import SyncResponse as RawSyncResponse
+from urllib.parse import parse_qsl, urlsplit
 
 from ._compat import BaseModel, Struct, msgspec
 from ._encode import _encode_headers, _pydantic_by_alias
 from ._errors import RequestInfo
 from ._headers import CaseInsensitiveDict
-from ._native import Intercepted, RawHeaders, Stream, SyncIntercepted, SyncStream, set_mock_hook
+from ._native import (
+    Intercepted,
+    RawHeaders,
+    Stream,
+    SyncIntercepted,
+    SyncStream,
+    mock_json,
+    set_mock_hook,
+)
 from ._response import Response
-from ._transport_pyreqwest import _mock_hook
 from ._types import Data, Headers, JSONPayload
 
 type Matcher = str | Pattern[str]
@@ -48,7 +48,7 @@ type JsonMatcher = Any
 class MockRequest:
     """The request a `match_request`/`match_request_with_response` handler receives, or
     `get_requests()` returns: lothc's own snapshot (`method`/`path`/`query_string`/`query`/
-    `headers`/`body`) of the request as the client built it, the same on either transport: auth,
+    `headers`/`body`) of the request as the client built it: auth,
     `default_headers` and `headers=` included, but none of the headers the transport adds while
     sending (`accept`, `user-agent`, `accept-encoding`, cookies, `host`), and with `body` the
     bytes of a `json=`/`content=` body (`None` without one, and for `data=`/`form=`, whose bodies
@@ -80,7 +80,7 @@ class MockRequest:
 class MockResponse:
     """The response a `match_request_with_response` custom handler returns: lothc's own plain
     description (`data`/`headers`/`status`, encoded the same way `add_*_response` encodes them),
-    never pyreqwest's response types. `slots=True` per `style-guide.md` §7 (a DTO, like its
+    with no builder. `slots=True` per `style-guide.md` §7 (a DTO, like its
     sibling `MockRequest`), and not `frozen=True` for `MockRequest`'s reason: `data`/`headers`
     can hold a mutable `dict`."""
 
@@ -96,14 +96,8 @@ type CustomHandler = (
 )
 
 
-@dataclass(slots=True, eq=False)
-class _Prepared:
-    """A mock's response, encoded once however many requests it answers: as pyreqwest builds one
-    (`builder`, which each pyreqwest request is answered with a copy of) and, made from that the
-    first time a native pool needs it, as the native pools take one (`parts`)."""
-
-    builder: ResponseBuilder
-    parts: tuple[int, list[tuple[str, str]], bytes] | None = None
+# A mock's response as the native pools take one: status, header pairs, body.
+type _Prepared = tuple[int, list[tuple[str, str]], bytes]
 
 
 @dataclass(slots=True, eq=False)
@@ -132,13 +126,14 @@ class _Rule:
 
 @dataclass(slots=True, eq=False)
 class _Incoming:
-    """A request as every mock sees it, on either transport, and what became of it."""
+    """A request as every mock sees it, and what became of it."""
 
     method: str
-    url: Url
-    # Native's as pairs; pyreqwest's as `HeaderMap.dict_multi_value()`, which takes a third as long
-    # as listing its pairs and fails on a value that isn't visible ASCII just the same.
-    headers: list[tuple[str, str]] | dict[str, str | list[str]]
+    url: str
+    path: str
+    # `""` without one.
+    query_string: str
+    headers: list[tuple[str, str]]
     body: bytes | None
     answered_by: _Rule | None = None
     # Why a mock that matched the rest of it declined: a custom matcher or handler's verdict.
@@ -146,37 +141,36 @@ class _Incoming:
     passed_on: dict[_Rule, str] = field(default_factory=dict)
 
 
-def _first_value_per_key(values: Mapping[str, str | list[str]]) -> dict[str, str]:
-    """Collapses one of pyreqwest's `query_dict_multi_value` results (a plain `str`, or a
-    `list[str]` for a genuinely repeated key) down to one value per key, first value wins.
+def _query_values(query_string: str) -> dict[str, list[str]]:
+    """Every value of each key in `query_string`, in order, decoded as the url crate's
+    `query_pairs` decodes them (`+` a space, a key without `=` an empty value).
+
+    >>> _query_values("a=1&b=x+y&a=2&c")
+    {'a': ['1', '2'], 'b': ['x y'], 'c': ['']}
+    """
+    values: dict[str, list[str]] = {}
+    for name, value in parse_qsl(query_string, keep_blank_values=True):
+        values.setdefault(name, []).append(value)
+    return values
+
+
+def _first_value_per_key(query_string: str) -> dict[str, str]:
+    """One value per key of `query_string`, first value wins.
 
     Note this is *not* what headers do: `MockRequest.headers`/`Response.headers` are a
     `CaseInsensitiveDict` and keep every value of a repeated name (see `_headers.py`). Query params
     still collapse, so a repeated key's extra values are genuinely dropped here — `query_string`
     stays alongside `query` for anyone who needs them."""
-    return {name: value if isinstance(value, str) else value[0] for name, value in values.items()}
-
-
-def _request_headers(incoming: _Incoming) -> CaseInsensitiveDict:
-    """`incoming`'s headers, every value of a repeated name kept, in the order sent."""
-    headers = incoming.headers
-    if isinstance(headers, list):
-        return CaseInsensitiveDict(headers)
-    return CaseInsensitiveDict([
-        (name, value)
-        for name, values in headers.items()
-        for value in ([values] if isinstance(values, str) else values)
-    ])
+    return {name: values[0] for name, values in _query_values(query_string).items()}
 
 
 def _mock_request(incoming: _Incoming) -> MockRequest:
-    url = incoming.url
     return MockRequest(
         incoming.method,
-        url.path,
-        url.query_string or "",
-        _first_value_per_key(url.query_dict_multi_value),
-        _request_headers(incoming),
+        incoming.path,
+        incoming.query_string,
+        _first_value_per_key(incoming.query_string),
+        CaseInsensitiveDict(incoming.headers),
         incoming.body,
     )
 
@@ -230,17 +224,13 @@ def _json_mismatch(expected: JsonMatcher, body: bytes | None) -> str | None:
 def _mismatches(rule: _Rule, incoming: _Incoming) -> list[str]:
     """Every part of `incoming` that `rule` doesn't match, short of its custom matchers and
     handler (which may be async, so only a dispatch runs them): empty if it matches."""
-    url = incoming.url
-    query = {
-        name: [value] if isinstance(value, str) else value
-        for name, value in url.query_dict_multi_value.items()
-    }
-    headers = _request_headers(incoming)
+    query = _query_values(incoming.query_string)
+    headers = CaseInsensitiveDict(incoming.headers)
     found = [
         _text_mismatch("method", rule.method, incoming.method),
-        _text_mismatch("path", rule.path, url.path),
-        _text_mismatch("URL", rule.url, str(url)),
-        _text_mismatch("query", rule.query, url.query_string or ""),
+        _text_mismatch("path", rule.path, incoming.path),
+        _text_mismatch("URL", rule.url, incoming.url),
+        _text_mismatch("query", rule.query, incoming.query_string),
         *(
             _query_mismatch(name, expected, query.get(name, []))
             for name, expected in rule.query_params.items()
@@ -260,12 +250,11 @@ def _matches(rule: _Rule, incoming: _Incoming) -> bool:
     checks it."""
     if rule.method is not None and not _text_matches(rule.method, incoming.method):
         return False
-    url = incoming.url
-    if rule.path is not None and not _text_matches(rule.path, url.path):
+    if rule.path is not None and not _text_matches(rule.path, incoming.path):
         return False
-    if rule.url is not None and not _text_matches(rule.url, str(url)):
+    if rule.url is not None and not _text_matches(rule.url, incoming.url):
         return False
-    if rule.query is not None and not _text_matches(rule.query, url.query_string or ""):
+    if rule.query is not None and not _text_matches(rule.query, incoming.query_string):
         return False
     if rule.query_params or rule.headers or rule.json_bodies:
         return not _mismatches(rule, incoming)
@@ -448,7 +437,7 @@ def _answer_sync(rule: _Rule, incoming: _Incoming) -> MockResponse | None:
 
 
 def _encode_json_payload(payload: JSONPayload) -> Any:  # noqa: ANN401
-    """Any `JSONPayload` as plain JSON values, for `ResponseBuilder.body_json()`."""
+    """Any `JSONPayload` as plain JSON values, for `mock_json`."""
     if isinstance(payload, BaseModel):
         return payload.model_dump(mode="json", by_alias=_pydantic_by_alias(payload))
     if isinstance(payload, Struct):
@@ -456,27 +445,31 @@ def _encode_json_payload(payload: JSONPayload) -> Any:  # noqa: ANN401
     return payload
 
 
-def _response_builder(response: MockResponse) -> ResponseBuilder:
-    """A mock's response, built as pyreqwest builds one (either transport answers with it)."""
-    builder = ResponseBuilder().status(response.status)
-    # `data` before `headers`: `.body_json()` appends a Content-Type, which a caller's own then
-    # replaces (`.headers()` replaces a same-named value) rather than going out beside it.
+def _encoded_response(response: MockResponse) -> _Prepared:
+    """A mock's response as the native pools take one. A JSON body gets a Content-Type, which a
+    caller's own header of that name then replaces, where it stands, rather than going out beside
+    it."""
+    if not 100 <= response.status <= 999:
+        raise ValueError("invalid status code")
+    headers: dict[str, str] = {}
     if isinstance(response.data, bytes):
-        builder = builder.body_bytes(response.data)
+        body = response.data
     else:
-        builder = builder.body_json(_encode_json_payload(response.data))
+        body = mock_json(_encode_json_payload(response.data))
+        headers["content-type"] = "application/json"
     if response.headers is not None:
-        builder = builder.headers(_encode_headers(response.headers))
-    return builder
+        for name, value in _encode_headers(response.headers).items():
+            headers[name.lower()] = value
+    return response.status, list(headers.items()), body
 
 
 def _prepared(rule: _Rule, response: MockResponse) -> _Prepared:
     """`response`, which `rule` answers with, encoded: once for a canned response, and each time
     for a handler's, which is new each time."""
     if rule.handler is not None:
-        return _Prepared(_response_builder(response))
+        return _encoded_response(response)
     if rule.prepared is None:
-        rule.prepared = _Prepared(_response_builder(response))
+        rule.prepared = _encoded_response(response)
     return rule.prepared
 
 
@@ -507,51 +500,11 @@ def _snapshot(data: Data) -> Data:
     return data if isinstance(data, bytes) else copy.deepcopy(data)
 
 
-def _response_parts(prepared: _Prepared) -> tuple[int, list[tuple[str, str]], bytes]:
-    """A mock's response as the native pools take one: status, header pairs, body."""
-    if prepared.parts is None:
-        built = prepared.builder.copy().build_sync()
-        prepared.parts = built.status, list(built.headers.items()), built.bytes().to_bytes()
-    return prepared.parts
-
-
-def _incoming_from_pyreqwest(request: Request) -> _Incoming:
-    body = request.body
-    # `None` for a streamed body: lothc only streams `form=`, which pyreqwest hands reqwest unseen.
-    raw = None if body is None else body.copy_bytes()
-    body_bytes = None if raw is None else raw.to_bytes()
-    return _Incoming(request.method, request.url, request.headers.dict_multi_value(), body_bytes)
-
-
-@dataclass(slots=True)
-class _MockMiddleware:
-    """What the pyreqwest transport adds to each async request while the mocker is installed."""
-
-    _engine: _Engine
-
-    async def __call__(self, request: Request, next: Next) -> RawResponse:  # noqa: A002 — matches pyreqwest's own middleware signature — pylint: disable=redefined-builtin,line-too-long
-        prepared = await _dispatch(self._engine, _incoming_from_pyreqwest(request))
-        if prepared is None:
-            return await next.run(request)
-        return await prepared.builder.copy().build()
-
-
-@dataclass(slots=True)
-class _SyncMockMiddleware:
-    """`_MockMiddleware` for sync requests."""
-
-    _engine: _Engine
-
-    def __call__(self, request: Request, next: SyncNext) -> RawSyncResponse:  # noqa: A002 — matches pyreqwest's own middleware signature — pylint: disable=redefined-builtin,line-too-long
-        prepared = _dispatch_sync(self._engine, _incoming_from_pyreqwest(request))
-        if prepared is None:
-            return next.run(request)
-        return prepared.builder.copy().build_sync()
-
-
 def _incoming_from_native(intercepted: Intercepted | SyncIntercepted) -> _Incoming:
+    url = intercepted.url
+    parts = urlsplit(url)
     return _Incoming(
-        intercepted.method, Url(intercepted.url), intercepted.headers, intercepted.body
+        intercepted.method, url, parts.path, parts.query, intercepted.headers, intercepted.body
     )
 
 
@@ -566,14 +519,14 @@ async def _native_answer(engine: _Engine, intercepted: Intercepted) -> Response[
         except asyncio.CancelledError:
             intercepted.cancel(fut)
             raise
-    return intercepted.respond(*_response_parts(prepared))
+    return intercepted.respond(*prepared)
 
 
 def _native_answer_sync(engine: _Engine, intercepted: SyncIntercepted) -> Response[Any, Any]:
     prepared = _dispatch_sync(engine, _incoming_from_native(intercepted))
     if prepared is None:
         return intercepted.send()
-    return intercepted.respond(*_response_parts(prepared))
+    return intercepted.respond(*prepared)
 
 
 @dataclass(slots=True, eq=False)
@@ -592,7 +545,7 @@ class _NativeMockStream:
         if prepared is None:
             stream = self._passed = self._intercepted.stream()
             return await stream.open()
-        status, headers, body = _response_parts(prepared)
+        status, headers, body = prepared
         self._body = body or None
         return self._intercepted.head(status, headers)
 
@@ -630,7 +583,7 @@ class _SyncNativeMockStream:
         if prepared is None:
             stream = self._passed = self._intercepted.stream()
             return stream.open()
-        status, headers, body = _response_parts(prepared)
+        status, headers, body = prepared
         self._body = body or None
         return self._intercepted.head(status, headers)
 
@@ -673,8 +626,6 @@ class _NativeMockHook:
 
 
 def _install(engine: _Engine | None) -> None:
-    """Hand every request either transport sends to `engine` from now on (`None`: send them all
-    for real again)."""
-    _mock_hook.middleware = None if engine is None else _MockMiddleware(engine)
-    _mock_hook.sync_middleware = None if engine is None else _SyncMockMiddleware(engine)
+    """Hand every request a client sends to `engine` from now on (`None`: send them all for real
+    again)."""
     set_mock_hook(None if engine is None else _NativeMockHook(engine))

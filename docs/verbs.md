@@ -319,7 +319,7 @@ await client.post("upload", form={"note": "shiny", "export": ("export.csv", expo
   [Retries](retries.md#multipart-form-requests-are-sent-once)): an iterator can only be read once,
   so to send it again, call the verb again with a new one.
 - On `HTTPClient`, stream anything that waits (a network read, say) from an async iterable: the
-  [native transport](networking.md#native-transport) pulls a plain iterator's chunks on the event
+  [transport](networking.md#transport) pulls a plain iterator's chunks on the event
   loop's thread, so one that blocks stalls the loop.
 
 ## DELETE

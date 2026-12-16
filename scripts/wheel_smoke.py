@@ -56,12 +56,12 @@ def _check_item(data: dict[str, object]) -> None:
 
 
 async def _async_request(base_url: str) -> None:
-    async with HTTPClient(base_url=base_url, native="on") as client:
+    async with HTTPClient(base_url=base_url) as client:
         _check_item((await client.get("items/1", into=dict)).data)
 
 
 def _sync_request(base_url: str) -> None:
-    with SyncHTTPClient(base_url=base_url, native="on") as client:
+    with SyncHTTPClient(base_url=base_url) as client:
         _check_item(client.get("items/1", into=dict).data)
 
 

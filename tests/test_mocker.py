@@ -147,8 +147,8 @@ async def test_add_get_response_matches_on_params(
 async def test_add_get_response_matches_on_bool_param(
     client: HTTPClient, lothc_mocker: LOTHCMocker
 ) -> None:
-    """pyreqwest encodes a bool query param as lowercase `true`/`false`, not Python's
-    `str(True)` == `"True"` — confirmed live against a real `RequestBuilder.query()` call."""
+    """A bool query param is sent as lowercase `true`/`false`, not Python's
+    `str(True)` == `"True"`, so a mock matches it the same way."""
     lothc_mocker.add_get_response(path="/items", params={"flag": True}, data={"ok": True})
 
     item = (await client.get("items", params={"flag": True}, into=dict)).data
@@ -187,7 +187,7 @@ async def test_add_get_response_matches_an_int_outside_64_bits_exactly(
     client: HTTPClient, lothc_mocker: LOTHCMocker
 ) -> None:
     """An int past the signed 64-bit range is matched by its exact digits, as a real request
-    sends it, not as the float pyreqwest's encoder would turn it into."""
+    sends it, not as a float."""
     mock = lothc_mocker.add_get_response(path="/items", params={"id": 2**64}, data={"ok": True})
 
     item = (await client.get("items", params={"id": 2**64}, into=dict)).data
@@ -237,7 +237,7 @@ def test_add_get_response_with_none_param_raises_like_a_real_request(
 ) -> None:
     """`None` isn't a valid `Params` value (`Params` is `Mapping[str, str | int | float | bool] |
     BaseModel | Struct`), but nothing stops it arriving at runtime — a real request rejects it
-    (`ValueError` from pyreqwest's own query encoder), so mock registration must too, rather than
+    (`ValueError` from the query encoder), so mock registration must too, rather than
     silently registering a mock a real call could never actually produce."""
     with pytest.raises(ValueError, match="Invalid query value"):
         lothc_mocker.add_get_response(path="/items", params=cast(Any, {"flag": None}))
@@ -247,7 +247,7 @@ def test_add_get_response_with_empty_list_param_raises_instead_of_matching_anyth
     lothc_mocker: LOTHCMocker,
 ) -> None:
     """An empty `list`/`tuple` `params` value has no query-string representation to narrow a mock
-    against — `Url.parse_with_params` silently drops the key entirely, which would otherwise
+    against — the query encoder silently drops the key entirely, which would otherwise
     register a mock that matches ANY query string instead of none (confirmed live before this
     check was added)."""
     with pytest.raises(ValueError, match="Invalid query value"):
@@ -257,8 +257,8 @@ def test_add_get_response_with_empty_list_param_raises_instead_of_matching_anyth
 async def test_add_get_response_raising_does_not_register_an_orphaned_mock(
     client: HTTPClient, lothc_mocker: LOTHCMocker
 ) -> None:
-    """A `Mock` is registered with pyreqwest the instant the verb method (`.get()`/etc.) is
-    called — if `add_get_response` raised *after* that (e.g. from invalid `params=`), the bare,
+    """A mock matches from the moment it's registered — if `add_get_response` raised *after*
+    that (e.g. from invalid `params=`), the bare,
     unconfigured `Mock` would be left behind, silently matching ANY later request to this
     method/path (its response builder defaults to status 200/empty body). Confirmed live this was
     happening before `_add_response` was reordered to validate everything first."""
@@ -491,8 +491,8 @@ async def test_with_headers_then_with_data_content_type_not_duplicated(
     client: HTTPClient, lothc_mocker: LOTHCMocker
 ) -> None:
     """`.with_headers(...).with_data(...)` — the natural order to chain them in — used to leave
-    two `Content-Type` headers on the wire (pyreqwest's `.body_json()` *appends* its own,
-    `.headers()` only *replaces* a same-key value if called afterward). `get_all` sees every
+    two `Content-Type` headers on the wire (the JSON body *appends* its own, and the caller's
+    headers only *replace* a same-key value if applied afterward). `get_all` sees every
     value, so a duplicate fails here even when the first one is the right one."""
     lothc_mocker.mock("GET", path="/items").with_headers({"content-type": "text/plain"}).with_data({
         "a": 1
@@ -559,18 +559,8 @@ class _MatchesFlagHeader:
 async def test_match_request_accepts_an_async_callable_object(
     client: HTTPClient, lothc_mocker: LOTHCMocker
 ) -> None:
-    """An async-callable-object predicate works correctly end-to-end for `match_request` — but,
-    confirmed live, this does NOT actually exercise `_wrap_custom_matcher`'s `_is_async_callable`
-    fix the way `test_match_request_with_response_accepts_an_async_callable_object` exercises
-    `_wrap_custom_handler`'s: pyreqwest's own async `Mock._matches_custom` unconditionally awaits
-    whatever its matcher call returns if it's an `Awaitable`, regardless of whether *this
-    module's* dispatch classified the matcher as sync or async — so reverting `_is_async_callable`
-    to plain `inspect.iscoroutinefunction` here still calls the async `__call__`, gets back an
-    un-awaited (but not-yet-run) coroutine, and pyreqwest awaits it anyway, running the predicate's
-    real logic and getting the correct answer either way. This test is still worth keeping as
-    end-to-end coverage for the *feature* (an async-callable-object predicate is a legitimate
-    thing to pass), just not as a regression guard for the dispatch fix itself — that guard is the
-    handler-side test."""
+    """An async-callable-object predicate works end-to-end for `match_request`: whatever a matcher
+    returns is awaited if it's awaitable, however the matcher itself was defined."""
     mock = lothc_mocker.add_get_response(path="/items/7", data={"ok": True})
     mock.match_request(_MatchesFlagHeader())
 

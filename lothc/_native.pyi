@@ -1,11 +1,10 @@
 """The compiled `lothc._native` extension (native/src/): lothc's own HTTP transport, hyper's
 client driven from the asyncio loop (`Pool`, HTTP/1.1 and HTTP/2) or the calling thread
-(`SyncPool`, HTTP/1.1). Used only by
-`_NativeTransport`/`_SyncNativeTransport` in `lothc/_transport_native.py`, selected by
-`native=` on either client (`_uses_native_transport`).
+(`SyncPool`, HTTP/1.1). Used by `_NativeTransport`/`_SyncNativeTransport` in
+`lothc/_transport_native.py`, and by `lothc.testing`'s mocker.
 
 The pools build every result from `glue` (lothc's own classes and helpers), so what a request
-returns or raises is exactly what the pyreqwest transport does.
+returns or raises is always lothc's own `Response` or exception.
 """
 
 import asyncio
@@ -61,7 +60,7 @@ class ClientBuildError(ValueError):
     """Settings a client can't be built with, raised by the pools' constructors where reqwest's
     `build()` raises its builder error (a TLS version range rustls can't satisfy, a `user_agent`
     that isn't a header value), with reqwest's message. The transports re-raise it as a plain
-    `ValueError`, as the pyreqwest one does pyreqwest's `BuilderError`."""
+    `ValueError`."""
 
 @final
 class RawHeaders:
@@ -104,9 +103,9 @@ class SyncStream:
 @final
 class Intercepted:
     """A request an async `Pool` built under a mock hook (`set_mock_hook`), handed to the hook's
-    `request` or `stream` instead of being sent: built by the pool's own request code as far as
-    pyreqwest's mock middleware sees one (no `accept`/`user-agent`/`accept-encoding`/`cookie`/
-    `host`, and no `data=`/`form=` body, which pyreqwest hands reqwest unseen). Answer it once."""
+    `request` or `stream` instead of being sent: built by the pool's own request code up to where
+    sending adds anything (no `accept`/`user-agent`/`accept-encoding`/`cookie`/`host`, and no
+    `data=`/`form=` body, which only sending encodes). Answer it once."""
 
     @property
     def method(self) -> str: ...
@@ -176,12 +175,19 @@ def set_mock_hook(hook: _MockHook | None) -> None:
     """Install `hook` for every pool, in every thread (`None` removes it). Until then, a request
     pays one atomic load for it."""
 
+def mock_query(query: object) -> str:
+    """`query` (as `Pool.request` takes it) encoded as a request's URL carries it: a mock's
+    `params=`. A value a request would refuse raises `ValueError`."""
+
+def mock_json(value: object) -> bytes:
+    """`value` written as a `json=` dict or list body is: a mock's JSON response."""
+
 @final
 class ConnectOptions:
     """A client's connection settings (`native/src/connect.rs`): `resolve` as (host, address)
     pairs, `local_address`, `tcp_keepalive`'s idle time (reqwest's 15s if `None`),
     `connect_timeout` and `read_timeout`. An address that isn't one raises `ValueError`, and so
-    does a negative duration, as on pyreqwest's builder."""
+    does a negative duration."""
 
     def __init__(
         self,
@@ -239,16 +245,16 @@ class Pool:
         for `host`) if given, resolving `resolve` first if it isn't `None` (a SOCKS proxy's
         target), then `connected` or `connect_failed`; `close_conn(conn)` to unregister and close
         it, or to give up on its connect (`connect_timeout`). `timeout` is the client's, only
-        converted (a negative one raises `ValueError`, as pyreqwest's builder does); each request
-        carries its own. `pool_idle_timeout`/`pool_max_idle_per_host` default to reqwest's 90s
-        and no cap. `max_connections` caps the requests in flight at once, all origins together,
-        as pyreqwest does (0 raises `ValueError`); one beyond it waits its turn, for at most
-        `pool_timeout` and never past its own timeout, then raises `HTTPTimeoutError`.
+        converted (a negative one raises `ValueError`); each request carries its own.
+        `pool_idle_timeout`/`pool_max_idle_per_host` default to reqwest's 90s and no cap.
+        `max_connections` caps the requests in flight at once, all origins together (0 raises
+        `ValueError`); one beyond it waits its turn, for at most `pool_timeout` and never past
+        its own timeout, then raises `HTTPTimeoutError`.
         `proxy`/`no_proxy` are `proxy=` and `no_proxy=` (comma-separated); without `proxy`, the
         environment's proxies apply, read now. A `proxy` that isn't a URL raises `ValueError`.
         With `follow_redirects`, a request follows up to `max_redirects` (reqwest's 10 if `None`)
         as reqwest does, within its one timeout; a negative `max_redirects` raises
-        `OverflowError` even without, as pyreqwest's builder does. With `cookie_store`, the pool
+        `OverflowError` even without. With `cookie_store`, the pool
         keeps a cookie jar, empty at first, as reqwest's `cookie_store(true)` does. With `http2`,
         it offers HTTP/2 over TLS (ALPN), as reqwest's `.http2(true)` does."""
 
@@ -287,18 +293,17 @@ class Pool:
         `query` (and a `data=` form `body`) is a `dict` (a `list`/`tuple` value repeats the key)
         or `(name, value)` pairs. `body_kind`: 0 raw `bytes`/`str`, 1 already-encoded JSON, 2 a
         `dict`/`list` to serialize, 3 a form, 4 a multipart body as `_NativeForm` describes it
-        (its parts built in order as reqwest's are: a file opened here, its errors pyreqwest's
-        `OSError`s; a file part read as it's sent, and a streamed one pulled as it's sent, on the
-        loop, an exception it raises raised as it was). `raises` is `None` for no status check;
+        (its parts built in order as reqwest's are: a file opened here, its errors `OSError`s; a
+        file part read as it's sent, and a streamed one pulled as it's sent, on the loop, an
+        exception it raises raised as it was). `raises` is `None` for no status check;
         with `defer_error`, a 4xx/5xx resolves to `glue.error_response` instead of raising.
-        `timeout` is the request's total timeout, as pyreqwest's builder takes it (a negative one
-        raises `ValueError`), its deadline rounded up to the end of a millisecond as tokio's timer
-        rounds reqwest's. Raises before any I/O for a request that can't be built (`ValueError`,
-        `HTTPTransportError`). `hook_headers` are a `request_hook=`'s, set on the request once
-        it's built (replacing a header of the same name where it stands, else appended), as the
-        pyreqwest transport sets them on its built request: a `dict`, or a callable returning
-        one, called only once the request has been built, so one that fails to build never
-        calls it.
+        `timeout` is the request's total timeout (a negative one raises `ValueError`), its
+        deadline rounded up to the end of a millisecond as tokio's timer rounds reqwest's. Raises
+        before any I/O for a request that can't be built (`ValueError`, `HTTPTransportError`).
+        `hook_headers` are a `request_hook=`'s, set on the request once it's built (replacing a
+        header of the same name where it stands, else appended): a `dict`, or a callable
+        returning one, called only once the request has been built, so one that fails to build
+        never calls it.
         """
 
     def request_info(self, method: str, path: str, query: object) -> RequestInfo:

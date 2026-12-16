@@ -1,8 +1,7 @@
-"""Multipart `form=` bodies: validated and described part by part (`_form_parts`), which either
-transport builds from. The pyreqwest transport's `FormBuilder` is built here; the native transport
-hands the description to `lothc._native` (`_NativeForm`, `native/src/multipart.rs`). A file part
-streamed from an iterator (`_ChunkStream`) or an async iterable (`_AsyncChunkStream`) is pulled
-chunk by chunk as either transport writes the body, never held whole."""
+"""Multipart `form=` bodies: validated and described part by part (`_form_parts`), which the
+transport hands to `lothc._native` (`_NativeForm`, `native/src/multipart.rs`) to build. A file
+part streamed from an iterator (`_ChunkStream`) or an async iterable (`_AsyncChunkStream`) is
+pulled chunk by chunk as the body is written, never held whole."""
 
 import asyncio
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterator
@@ -20,8 +19,6 @@ from typing import (
     cast,
     runtime_checkable,
 )
-
-from pyreqwest.multipart import FormBuilder, PartBuilder
 
 from ._compat import (
     BaseModel,
@@ -49,8 +46,7 @@ class _AsyncChunkSource(Protocol):
 
 
 def _checked_chunk(name: str, chunk: object) -> bytes:
-    """A chunk of streamed form part `name`, which must be `bytes` on either transport, as the
-    type says (pyreqwest's own stream would also take a `bytearray` or `memoryview`): anything
+    """A chunk of streamed form part `name`, which must be `bytes`, as the type says: anything
     else raises from the send, where the stream yielded it.
 
     >>> _checked_chunk("f", b"a")
@@ -70,10 +66,9 @@ def _checked_chunk(name: str, chunk: object) -> bytes:
 
 @dataclass(slots=True)
 class _ChunkStream:
-    """A file part streamed from an iterator, which either transport pulls a chunk at a time as
-    it writes the body (pyreqwest's `PartBuilder.from_stream`, the native transport's
-    `multipart.rs`), each checked to be `bytes`. An exception the iterator raises comes out of
-    the send as it was, as pyreqwest re-raises it."""
+    """A file part streamed from an iterator, which the native side pulls a chunk at a time as it
+    writes the body (`native/src/chunks.rs`), each checked to be `bytes`. An exception the
+    iterator raises comes out of the send as it was."""
 
     _name: str
     _chunks: Iterator[object]
@@ -87,10 +82,9 @@ class _ChunkStream:
 
 @dataclass(slots=True)
 class _AsyncChunkStream:
-    """`_ChunkStream` for an async iterable, on an async client only. pyreqwest iterates it; the
-    native transport `pull`s each chunk as a task on the loop, run in `_context` (a copy of the
-    caller's, taken when the part was described), as pyreqwest runs each of its pulls in the
-    context it took when the part was built."""
+    """`_ChunkStream` for an async iterable, on an async client only. The native side `pull`s
+    each chunk as a task on the loop, run in `_context` (a copy of the caller's, taken when the
+    part was described)."""
 
     _name: str
     _chunks: AsyncIterator[object]
@@ -102,12 +96,6 @@ class _AsyncChunkStream:
         except StopAsyncIteration:
             return None
         return _checked_chunk(self._name, chunk)
-
-    def __aiter__(self) -> Self:
-        return self
-
-    async def __anext__(self) -> bytes:
-        return _checked_chunk(self._name, await anext(self._chunks))
 
     def pull(
         self, ready: Callable[[asyncio.Task[bytes | None]], object]
@@ -125,9 +113,9 @@ class _FormPart:
     `str` is `Part::text`, `bytes` `Part::bytes`, a `Path` `Part::file` (which opens the file and
     takes its name, and a type guessed from its extension), and a `_ChunkStream` or
     `_AsyncChunkStream` `Part::stream`, whose length is unknown, so the whole body goes out
-    chunked, with no `Content-Length`; then `filename` and `mime` are applied where set. Each
-    transport builds a part when `_form_parts` reaches it, so an error (a missing file, an
-    invalid name or type) surfaces at the same part as on pyreqwest."""
+    chunked, with no `Content-Length`; then `filename` and `mime` are applied where set. The
+    native side builds a part when `_form_parts` reaches it, so an error (a missing file, an
+    invalid name or type) surfaces at that part."""
 
     name: str
     content: str | bytes | Path | _ChunkStream | _AsyncChunkStream
@@ -289,7 +277,7 @@ def _form_file_part(
 # bypassing the type checker, so the `case _` fallback below must stay reachable rather than
 # basedpyright proving it `Never` from a narrower declared type. A generator, so a part is only
 # described once the one before it is built: a missing file still fails before a later part's
-# `TypeError`, as when pyreqwest's builder was driven value by value. `async_client` says whether
+# `TypeError`. `async_client` says whether
 # a file may be streamed from an async iterable, which only an async client can pull.
 def _form_value_parts(
     name: str, value: object, *, infer_mime_type_from_file_extension: bool, async_client: bool
@@ -387,57 +375,3 @@ def _form_parts(
             infer_mime_type_from_file_extension=infer_mime_type_from_file_extension,
             async_client=async_client,
         )
-
-
-def _finish_part(part: PartBuilder, form_part: _FormPart) -> PartBuilder:
-    if form_part.filename is not None:
-        part = part.file_name(form_part.filename)
-    return part if form_part.mime is None else part.mime(form_part.mime)
-
-
-async def _build_file_part(content: bytes | Path | _ChunkStream | _AsyncChunkStream) -> PartBuilder:
-    if isinstance(content, Path):
-        return await PartBuilder.from_file(content)
-    if isinstance(content, bytes):
-        return PartBuilder.from_bytes(content)
-    return PartBuilder.from_stream(content)
-
-
-async def _build_form(form: Form, *, infer_mime_type_from_file_extension: bool) -> FormBuilder:
-    form_builder = FormBuilder()
-    parts = _form_parts(
-        form,
-        infer_mime_type_from_file_extension=infer_mime_type_from_file_extension,
-        async_client=True,
-    )
-    for form_part in parts:
-        if isinstance(form_part.content, str):
-            form_builder = form_builder.text(form_part.name, form_part.content)
-        else:
-            part = _finish_part(await _build_file_part(form_part.content), form_part)
-            form_builder = form_builder.part(form_part.name, part)
-    return form_builder
-
-
-def _build_sync_file_part(content: bytes | Path | _ChunkStream | _AsyncChunkStream) -> PartBuilder:
-    if isinstance(content, Path):
-        return PartBuilder.from_sync_file(content)
-    if isinstance(content, bytes):
-        return PartBuilder.from_bytes(content)
-    return PartBuilder.from_stream(content)
-
-
-def _build_sync_form(form: Form, *, infer_mime_type_from_file_extension: bool) -> FormBuilder:
-    form_builder = FormBuilder()
-    parts = _form_parts(
-        form,
-        infer_mime_type_from_file_extension=infer_mime_type_from_file_extension,
-        async_client=False,
-    )
-    for form_part in parts:
-        if isinstance(form_part.content, str):
-            form_builder = form_builder.text(form_part.name, form_part.content)
-        else:
-            part = _finish_part(_build_sync_file_part(form_part.content), form_part)
-            form_builder = form_builder.part(form_part.name, part)
-    return form_builder
