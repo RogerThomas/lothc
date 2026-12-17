@@ -12,7 +12,7 @@ messages; 0.0.17 to 0.0.19 were hand-written in the
 
 ### Features
 
-* add sse_post, Server-Sent Events over a POST with a body ([#106](https://github.com/RogerThomas/lothc/issues/106)) ([e21a90c](https://github.com/RogerThomas/lothc/commit/e21a90c681215a6e699d696f5d802967f858329c))
+* add sse_post, Server-Sent Events over a POST with a body ([#106](https://github.com/RogerThomas/lothc/pull/106)) ([e21a90c](https://github.com/RogerThomas/lothc/commit/e21a90c681215a6e699d696f5d802967f858329c))
 
 ## [0.5.0](https://github.com/RogerThomas/lothc/compare/0.4.1...0.5.0) (2026-12-16)
 
