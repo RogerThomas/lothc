@@ -761,6 +761,21 @@ async def test_a_mocked_event_stream_can_be_read_with_sse(
     assert events == [SSEEvent(id="1", event="message", data="first")]
 
 
+async def test_a_mocked_event_stream_can_be_read_with_sse_post(
+    client: HTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    mock = lothc_mocker.add_post_response(
+        path="/events",
+        data=b"data: first\n\n",
+        headers={"Content-Type": "text/event-stream"},
+    )
+
+    events = [event async for event in client.sse_post("events", json={"prompt": "prompt"})]
+
+    assert events == [SSEEvent(id="", event="message", data="first")]
+    assert mock.get_requests()[0].body == b'{"prompt":"prompt"}'
+
+
 def test_sync_a_mocked_response_can_be_streamed(
     sync_client: SyncHTTPClient, lothc_mocker: LOTHCMocker
 ) -> None:

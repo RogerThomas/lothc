@@ -4,6 +4,7 @@ import sys
 from collections import defaultdict
 from collections.abc import (
     Buffer,
+    Callable,
     Mapping,
 )
 from dataclasses import dataclass, field, fields, is_dataclass
@@ -143,6 +144,19 @@ class _SSEBytesDecoder:
         return data.encode() if isinstance(data, str) else bytes(data)
 
 
+@dataclass(slots=True)
+class _ParserDecoder:
+    """`parser=` on a streaming verb: an SSE event's `data`, or a streamed line, through the
+    caller's own function, whose `None` skips the item. A line is strict UTF-8, as for `into=str`,
+    and loses the `\r` a CRLF terminator leaves (SSE `data` never has one)."""
+
+    parser: Callable[[str], object]
+
+    def decode(self, data: Buffer | str) -> object:
+        text = data if isinstance(data, str) else str(data, "utf-8")
+        return self.parser(text.removesuffix("\r"))
+
+
 type _Decoder = (
     Decoder[Any]
     | TypeAdapter[Any]
@@ -150,6 +164,7 @@ type _Decoder = (
     | _DictSubclassDecoder
     | _TextDecoder
     | _SSEBytesDecoder
+    | _ParserDecoder
 )
 type _Into = TypeForm[Any] | TypeAdapterTyping[Any] | DecoderTyping[Any] | None
 

@@ -2,7 +2,8 @@ import sys
 import time
 from collections.abc import AsyncGenerator, Generator
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, cast
+from functools import partial
+from typing import Any, assert_type, cast
 
 import msgspec
 import pytest
@@ -22,6 +23,7 @@ from lothc import (
     HTTPResponseError,
     SyncHTTPClient,
 )
+from lothc.testing import LOTHCMocker
 
 
 class Line(Struct):
@@ -322,3 +324,120 @@ def test_sync_stream_get_raises_a_decode_error_for_a_line_that_does_not_fit(
         list(sync_client.stream_get("ndjson", into=_WrongLine))
 
     assert type(exc_info.value.parse_error) is msgspec.ValidationError
+
+
+class ChatChunk(Struct):
+    text: str
+
+
+def _parse_chunk(line: str) -> ChatChunk | None:
+    return None if line == "[DONE]" else msgspec.json.decode(line, type=ChatChunk)
+
+
+def _record_line(seen: list[str], line: str) -> str:
+    seen.append(line)
+    return line
+
+
+def _reject(line: str) -> str:
+    raise LookupError(line)
+
+
+def _add_chat_lines(lothc_mocker: LOTHCMocker, method: str) -> None:
+    # CRLF lines, a blank keep-alive line between them, and an unterminated last line.
+    lothc_mocker.mock(method, path="/chat").with_data(b'{"text": "text"}\r\n\r\n[DONE]')
+
+
+async def test_stream_post_parser_skips_the_lines_it_returns_none_for(
+    client: HTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    _add_chat_lines(lothc_mocker, "POST")
+
+    chunks = [
+        chunk
+        async for chunk in client.stream_post(
+            "chat", json={"prompt": "prompt"}, parser=_parse_chunk
+        )
+    ]
+
+    assert_type(chunks, list[ChatChunk])
+    assert chunks == [ChatChunk("text")]
+
+
+def test_sync_stream_post_parser_skips_the_lines_it_returns_none_for(
+    sync_client: SyncHTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    _add_chat_lines(lothc_mocker, "POST")
+
+    chunks = list(sync_client.stream_post("chat", json={"prompt": "prompt"}, parser=_parse_chunk))
+
+    assert_type(chunks, list[ChatChunk])
+    assert chunks == [ChatChunk("text")]
+
+
+async def test_stream_get_parser_gets_each_non_blank_line_without_its_carriage_return(
+    client: HTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    _add_chat_lines(lothc_mocker, "GET")
+    seen: list[str] = []
+
+    lines = [line async for line in client.stream_get("chat", parser=partial(_record_line, seen))]
+
+    assert lines == ['{"text": "text"}', "[DONE]"]
+    assert seen == lines
+
+
+def test_sync_stream_get_parser_gets_each_non_blank_line_without_its_carriage_return(
+    sync_client: SyncHTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    _add_chat_lines(lothc_mocker, "GET")
+    seen: list[str] = []
+
+    lines = list(sync_client.stream_get("chat", parser=partial(_record_line, seen)))
+
+    assert lines == ['{"text": "text"}', "[DONE]"]
+    assert seen == lines
+
+
+async def test_stream_post_parser_error_is_a_decode_error(
+    client: HTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    _add_chat_lines(lothc_mocker, "POST")
+
+    with pytest.raises(HTTPDecodeError) as exc_info:
+        _ = [chunk async for chunk in client.stream_post("chat", parser=_reject)]
+
+    parse_error = exc_info.value.parse_error
+    assert isinstance(parse_error, ValueError)
+    assert isinstance(parse_error.__cause__, LookupError)
+
+
+def test_sync_stream_post_parser_error_is_a_decode_error(
+    sync_client: SyncHTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    _add_chat_lines(lothc_mocker, "POST")
+
+    with pytest.raises(HTTPDecodeError) as exc_info:
+        _ = list(sync_client.stream_post("chat", parser=_reject))
+
+    parse_error = exc_info.value.parse_error
+    assert isinstance(parse_error, ValueError)
+    assert isinstance(parse_error.__cause__, LookupError)
+
+
+async def test_stream_post_refuses_parser_with_into(
+    client: HTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    with pytest.raises(TypeError, match="at most one of 'into' or 'parser'"):
+        client.stream_post("chat", into=cast(Any, str), parser=_parse_chunk)
+
+    assert lothc_mocker.get_call_count() == 0
+
+
+def test_sync_stream_post_refuses_parser_with_into(
+    sync_client: SyncHTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    with pytest.raises(TypeError, match="at most one of 'into' or 'parser'"):
+        sync_client.stream_post("chat", into=cast(Any, str), parser=_parse_chunk)
+
+    assert lothc_mocker.get_call_count() == 0

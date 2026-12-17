@@ -1240,6 +1240,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: None = None,
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 5,
         reconnect_delay: float = 3.0,
@@ -1255,6 +1256,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: type[dict[Any, Any]],
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 5,
         reconnect_delay: float = 3.0,
@@ -1270,6 +1272,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: TypeAdapterTyping[TData] | DecoderTyping[TData],
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 5,
         reconnect_delay: float = 3.0,
@@ -1285,6 +1288,23 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: TypeForm[TData],
+        parser: None = None,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 5,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+    ) -> AsyncGenerator[SSEEvent[TData]]: ...
+    @overload
+    def sse[TData](
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        into: None = None,
+        parser: Callable[[str], TData | None],
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 5,
         reconnect_delay: float = 3.0,
@@ -1299,6 +1319,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: TypeForm[Any] | TypeAdapterTyping[Any] | DecoderTyping[Any] | None = None,
+        parser: Callable[[str], Any] | None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_reconnects: int | None = 5,
         reconnect_delay: float = 3.0,
@@ -1327,13 +1348,162 @@ class HTTPClient:
         event (`None` for unlimited, `0` to disable — the error is raised instead). A clean close
         ends the stream, unless `reconnect_on_close=True` (browser `EventSource` behavior); a 204
         always ends it.
+
+        `parser` replaces `into` with your own function: it gets each event's data as `str` and
+        returns `.data`, or `None` to skip the event (e.g. OpenAI's closing `data: [DONE]`).
+        Anything it raises is an `HTTPDecodeError`. Passing both is a `TypeError`.
         """
         return self._transport.sse(
+            "GET",
             path,
             params,
             headers,
             timeout,
+            None,
+            None,
+            None,
             into,
+            parser,
+            skip_auth=skip_auth,
+            raises=raises,
+            max_reconnects=max_reconnects,
+            reconnect_delay=reconnect_delay,
+            reconnect_on_close=reconnect_on_close,
+        )
+
+    @overload
+    def sse_post(
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        json: JSONPayload | None = None,
+        data: Params | None = None,
+        content: str | bytes | None = None,
+        into: None = None,
+        parser: None = None,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 0,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+    ) -> AsyncGenerator[SSEEvent[str]]: ...
+    @overload
+    def sse_post(
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        json: JSONPayload | None = None,
+        data: Params | None = None,
+        content: str | bytes | None = None,
+        into: type[dict[Any, Any]],
+        parser: None = None,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 0,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+    ) -> AsyncGenerator[SSEEvent[dict[str, Any]]]: ...
+    @overload
+    def sse_post[TData](
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        json: JSONPayload | None = None,
+        data: Params | None = None,
+        content: str | bytes | None = None,
+        into: TypeAdapterTyping[TData] | DecoderTyping[TData],
+        parser: None = None,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 0,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+    ) -> AsyncGenerator[SSEEvent[TData]]: ...
+    @overload
+    def sse_post[TData](
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        json: JSONPayload | None = None,
+        data: Params | None = None,
+        content: str | bytes | None = None,
+        into: TypeForm[TData],
+        parser: None = None,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 0,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+    ) -> AsyncGenerator[SSEEvent[TData]]: ...
+    @overload
+    def sse_post[TData](
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        json: JSONPayload | None = None,
+        data: Params | None = None,
+        content: str | bytes | None = None,
+        into: None = None,
+        parser: Callable[[str], TData | None],
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 0,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+    ) -> AsyncGenerator[SSEEvent[TData]]: ...
+    def sse_post(
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        json: JSONPayload | None = None,
+        data: Params | None = None,
+        content: str | bytes | None = None,
+        into: TypeForm[Any] | TypeAdapterTyping[Any] | DecoderTyping[Any] | None = None,
+        parser: Callable[[str], Any] | None = None,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_reconnects: int | None = 0,
+        reconnect_delay: float = 3.0,
+        reconnect_on_close: bool = False,
+    ) -> AsyncGenerator[SSEEvent[Any]]:
+        """Like `sse`, but POST a body first, the shape LLM APIs use for a streamed
+        completion: the same `json`/`data`/`content` options as `post` (at most one, else
+        `ValueError`).
+
+        A dropped connection raises instead of reconnecting (`max_reconnects=0`), since
+        reconnecting re-sends the POST, which re-runs whatever it started (an LLM generation,
+        say). Pass `max_reconnects` to opt in: each reconnect re-sends the same body with
+        `Last-Event-ID`, otherwise exactly as `sse` reconnects.
+        """
+        return self._transport.sse(
+            "POST",
+            path,
+            params,
+            headers,
+            timeout,
+            json,
+            data,
+            content,
+            into,
+            parser,
             skip_auth=skip_auth,
             raises=raises,
             max_reconnects=max_reconnects,
@@ -1351,6 +1521,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: None = None,
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
     ) -> AsyncGenerator[bytes]: ...
@@ -1364,6 +1535,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: type[dict[Any, Any]],
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
     ) -> AsyncGenerator[dict[str, Any]]: ...
@@ -1377,6 +1549,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: TypeAdapterTyping[TLine] | DecoderTyping[TLine],
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
     ) -> AsyncGenerator[TLine]: ...
@@ -1390,6 +1563,21 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: TypeForm[TLine],
+        parser: None = None,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_retries: int | None = None,
+    ) -> AsyncGenerator[TLine]: ...
+    @overload
+    def stream_get[TLine](
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        into: None = None,
+        parser: Callable[[str], TLine | None],
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
     ) -> AsyncGenerator[TLine]: ...
@@ -1402,6 +1590,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: TypeForm[Any] | TypeAdapterTyping[Any] | DecoderTyping[Any] | None = None,
+        parser: Callable[[str], Any] | None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
     ) -> AsyncGenerator[Any]:
@@ -1418,6 +1607,10 @@ class HTTPClient:
 
         A 4xx/5xx response always raises `HTTPResponseError`, whatever the client's
         `raise_for_status`. A line that doesn't decode into `into` raises `HTTPDecodeError`.
+
+        `parser` replaces `into` with your own function: it gets each non-blank line as `str`
+        (a CRLF's `\r` dropped) and returns the value to yield, or `None` to skip the line.
+        Anything it raises is an `HTTPDecodeError`. Passing both is a `TypeError`.
         """
         return self._transport.stream_lines(
             "GET",
@@ -1430,6 +1623,7 @@ class HTTPClient:
             None,
             None,
             into,
+            parser,
             skip_auth=skip_auth,
             infer_mime_type_from_file_extension=True,
             raises=raises,
@@ -1450,6 +1644,7 @@ class HTTPClient:
         form: Form | None = None,
         content: str | bytes | None = None,
         into: None = None,
+        parser: None = None,
         infer_mime_type_from_file_extension: bool = True,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
@@ -1468,6 +1663,7 @@ class HTTPClient:
         form: Form | None = None,
         content: str | bytes | None = None,
         into: type[dict[Any, Any]],
+        parser: None = None,
         infer_mime_type_from_file_extension: bool = True,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
@@ -1486,6 +1682,7 @@ class HTTPClient:
         form: Form | None = None,
         content: str | bytes | None = None,
         into: TypeAdapterTyping[TLine] | DecoderTyping[TLine],
+        parser: None = None,
         infer_mime_type_from_file_extension: bool = True,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
@@ -1504,6 +1701,26 @@ class HTTPClient:
         form: Form | None = None,
         content: str | bytes | None = None,
         into: TypeForm[TLine],
+        parser: None = None,
+        infer_mime_type_from_file_extension: bool = True,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_retries: int | None = None,
+    ) -> AsyncGenerator[TLine]: ...
+    @overload
+    def stream_post[TLine](
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        json: JSONPayload | None = None,
+        data: Params | None = None,
+        form: Form | None = None,
+        content: str | bytes | None = None,
+        into: None = None,
+        parser: Callable[[str], TLine | None],
         infer_mime_type_from_file_extension: bool = True,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
@@ -1521,6 +1738,7 @@ class HTTPClient:
         form: Form | None = None,
         content: str | bytes | None = None,
         into: TypeForm[Any] | TypeAdapterTyping[Any] | DecoderTyping[Any] | None = None,
+        parser: Callable[[str], Any] | None = None,
         infer_mime_type_from_file_extension: bool = True,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
@@ -1549,6 +1767,7 @@ class HTTPClient:
             form,
             content,
             into,
+            parser,
             skip_auth=skip_auth,
             infer_mime_type_from_file_extension=infer_mime_type_from_file_extension,
             raises=raises,

@@ -55,6 +55,24 @@ final `\n` is still decoded once the connection closes. Blank lines are skipped,
 blank ones as `""`, with one trailing `\r` stripped from a CRLF line (the final unterminated
 line too).
 
+## Your own parser — `parser`
+
+Pass `parser` instead of `into` to turn each line into a value with your own function. It
+gets the same non-blank lines a JSON `into` decodes, as `str` without a CRLF's `\r`. When it
+returns `None`, the line is skipped, e.g. a stream's closing sentinel:
+
+```python
+def parse_item(line: str) -> ItemModel | None:
+    return None if line == "[DONE]" else ItemModel.model_validate_json(line)
+
+
+async for item in client.stream_get("stream/items", parser=parse_item):
+    print(item)  # ItemModel(...)
+```
+
+Anything `parser` raises becomes an `HTTPDecodeError`. A line that isn't valid UTF-8 does
+too, before `parser` sees it. Passing both `parser` and `into` raises `TypeError`.
+
 ## Streaming a request with a body — `stream_post`
 
 `stream_post` takes the same `json`/`data`/`form`/`content` body options as `post` (at most one of
