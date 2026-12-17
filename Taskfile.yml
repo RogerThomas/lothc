@@ -140,7 +140,9 @@ tasks:
   # - Benchmarks ---------------------------------------------------------------------------------
   # ------------------------------------------------------------------------------------------------
   perf-build:
-    desc: Build the json-server and perf benchmark images (docker compose)
+    desc: >
+      Build the json-server and perf benchmark images (docker compose). lothc is a plain build of
+      this checkout; LOTHC_VERSION=X task perf-build uses release X's PGO wheel from PyPI instead.
     dir: benchmarks
     cmd: docker compose build
 
