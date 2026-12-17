@@ -8,11 +8,14 @@ Three failure classes, never unified:
 
 - **`HTTPResponseError`** — the server answered with a 4xx/5xx. Carries `.status`, `.headers` (the
   error response's own, e.g. a `Retry-After` once retries are exhausted, or a request id to quote
-  to support), `.body` (the whole body) and `.body_start` (its first 100 bytes, as used in the
-  message), `.problem` (the body decoded, see [Error classes](#error-classes)), and
+  to support), `.body` (the whole body) and `.body_start` (its first 100 bytes), `.problem` (the
+  body decoded, see [Error classes](#error-classes)), and
   `.request` (the request that got this response —
   method/url/path/host; handy for telling which call failed when several are in flight at once).
-  It pickles, so it can cross a process boundary (multiprocessing, a task queue).
+  It pickles, so it can cross a process boundary (multiprocessing, a task queue). Its message
+  reads e.g. `POST https://api.example.com/items failed with status 404: { "error": "not found" }`:
+  the URL without credentials or query string, and the body's first 100 characters with each run
+  of whitespace as one space.
 - **`HTTPDecodeError`** — a successful response that didn't decode into `into=`. See
   [below](#httpdecodeerror).
 - **`HTTPTransportError`** — no usable response: either none arrived at all, or the connection
