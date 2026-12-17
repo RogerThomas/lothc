@@ -1,6 +1,8 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any, assert_type, cast
 
+import msgspec
 import pytest
 from msgspec import Struct
 from msgspec.json import Decoder
@@ -9,12 +11,14 @@ from pydantic import BaseModel, TypeAdapter
 from lothc import (
     HTTPClient,
     HTTPConnectionError,
+    HTTPDecodeError,
     HTTPResponseError,
     HTTPTimeoutError,
     HTTPTransportError,
     SSEEvent,
     SyncHTTPClient,
 )
+from lothc.testing import LOTHCMocker
 
 
 class TickEvent(Struct):
@@ -751,3 +755,221 @@ def test_sync_sse_invalid_utf8_is_replaced_not_raised(sync_client: SyncHTTPClien
     events = list(sync_client.sse("events-lenient", max_reconnects=0))
 
     assert events[1].data == "bad-�-byte"
+
+
+class EchoedPost(Struct):
+    method: str
+    body: str
+    content_type: str | None
+    last: list[str]
+
+
+async def _collect_echoed_content_post(
+    client: HTTPClient, server_key: str, events: list[EchoedPost]
+) -> None:
+    async for event in client.sse_post(
+        "events-echo-body", params={"key": server_key}, content="content", into=EchoedPost
+    ):
+        events.append(event.data)
+
+
+def _collect_echoed_data_post_sync(
+    client: SyncHTTPClient, server_key: str, events: list[EchoedPost]
+) -> None:
+    events.extend(
+        event.data
+        for event in client.sse_post(
+            "events-echo-body", params={"key": server_key}, data={"data": "data"}, into=EchoedPost
+        )
+    )
+
+
+async def test_sse_post_reconnects_re_sending_the_json_body_when_opted_in(
+    client: HTTPClient, server_key: str
+) -> None:
+    events = [
+        event.data
+        async for event in client.sse_post(
+            "events-echo-body",
+            params={"key": server_key},
+            json={"prompt": "prompt"},
+            into=EchoedPost,
+            max_reconnects=1,
+            reconnect_delay=0.001,
+        )
+    ]
+
+    assert events == [
+        EchoedPost("POST", '{"prompt":"prompt"}', "application/json", []),
+        EchoedPost("POST", '{"prompt":"prompt"}', "application/json", ["1"]),
+    ]
+
+
+def test_sync_sse_post_reconnects_re_sending_the_json_body_when_opted_in(
+    sync_client: SyncHTTPClient, server_key: str
+) -> None:
+    events = [
+        event.data
+        for event in sync_client.sse_post(
+            "events-echo-body",
+            params={"key": server_key},
+            json={"prompt": "prompt"},
+            into=EchoedPost,
+            max_reconnects=1,
+            reconnect_delay=0.001,
+        )
+    ]
+
+    assert events == [
+        EchoedPost("POST", '{"prompt":"prompt"}', "application/json", []),
+        EchoedPost("POST", '{"prompt":"prompt"}', "application/json", ["1"]),
+    ]
+
+
+async def test_sse_post_raises_a_dropped_stream_instead_of_reconnecting_by_default(
+    client: HTTPClient, server_key: str
+) -> None:
+    events: list[EchoedPost] = []
+    with pytest.raises(HTTPConnectionError):
+        await _collect_echoed_content_post(client, server_key, events)
+
+    hits = (await client.get("hits", params={"key": server_key}, into=dict)).data["hits"]
+    assert events == [EchoedPost("POST", "content", None, [])]
+    assert hits == 1
+
+
+def test_sync_sse_post_raises_a_dropped_stream_instead_of_reconnecting_by_default(
+    sync_client: SyncHTTPClient, server_key: str
+) -> None:
+    events: list[EchoedPost] = []
+    with pytest.raises(HTTPConnectionError):
+        _collect_echoed_data_post_sync(sync_client, server_key, events)
+
+    hits = sync_client.get("hits", params={"key": server_key}, into=dict).data["hits"]
+    assert events == [EchoedPost("POST", "data=data", "application/x-www-form-urlencoded", [])]
+    assert hits == 1
+
+
+async def test_sse_post_raises_on_an_error_status(client: HTTPClient) -> None:
+    with pytest.raises(HTTPResponseError) as exc_info:
+        _ = [event async for event in client.sse_post("missing", json={"prompt": "prompt"})]
+
+    assert exc_info.value.status == 404
+
+
+def test_sync_sse_post_raises_on_an_error_status(sync_client: SyncHTTPClient) -> None:
+    with pytest.raises(HTTPResponseError) as exc_info:
+        _ = list(sync_client.sse_post("missing", json={"prompt": "prompt"}))
+
+    assert exc_info.value.status == 404
+
+
+class ChatChunk(Struct):
+    text: str
+
+
+def _parse_chunk(data: str) -> ChatChunk | None:
+    return None if data == "[DONE]" else msgspec.json.decode(data, type=ChatChunk)
+
+
+def _reject(data: str) -> str:
+    raise LookupError(data)
+
+
+def _add_chat_stream(lothc_mocker: LOTHCMocker, method: str) -> None:
+    lothc_mocker.mock(method, path="/chat").with_data(
+        b'data: {"text": "text"}\n\ndata: [DONE]\n\n'
+    ).with_headers({"Content-Type": "text/event-stream"})
+
+
+async def test_sse_post_parser_skips_the_events_it_returns_none_for(
+    client: HTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    _add_chat_stream(lothc_mocker, "POST")
+
+    events = [
+        event
+        async for event in client.sse_post("chat", json={"prompt": "prompt"}, parser=_parse_chunk)
+    ]
+
+    assert_type(events, list[SSEEvent[ChatChunk]])
+    assert events == [SSEEvent(data=ChatChunk("text"))]
+
+
+def test_sync_sse_post_parser_skips_the_events_it_returns_none_for(
+    sync_client: SyncHTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    _add_chat_stream(lothc_mocker, "POST")
+
+    events = list(sync_client.sse_post("chat", json={"prompt": "prompt"}, parser=_parse_chunk))
+
+    assert_type(events, list[SSEEvent[ChatChunk]])
+    assert events == [SSEEvent(data=ChatChunk("text"))]
+
+
+async def test_sse_parser_skips_the_events_it_returns_none_for(
+    client: HTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    _add_chat_stream(lothc_mocker, "GET")
+
+    events = [event async for event in client.sse("chat", parser=_parse_chunk)]
+
+    assert_type(events, list[SSEEvent[ChatChunk]])
+    assert events == [SSEEvent(data=ChatChunk("text"))]
+
+
+def test_sync_sse_parser_skips_the_events_it_returns_none_for(
+    sync_client: SyncHTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    _add_chat_stream(lothc_mocker, "GET")
+
+    events = list(sync_client.sse("chat", parser=_parse_chunk))
+
+    assert_type(events, list[SSEEvent[ChatChunk]])
+    assert events == [SSEEvent(data=ChatChunk("text"))]
+
+
+async def test_sse_post_parser_error_is_a_decode_error(
+    client: HTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    _add_chat_stream(lothc_mocker, "POST")
+
+    with pytest.raises(HTTPDecodeError) as exc_info:
+        _ = [event async for event in client.sse_post("chat", parser=_reject)]
+
+    parse_error = exc_info.value.parse_error
+    assert exc_info.value.body == b'{"text": "text"}'
+    assert isinstance(parse_error, ValueError)
+    assert isinstance(parse_error.__cause__, LookupError)
+
+
+def test_sync_sse_post_parser_error_is_a_decode_error(
+    sync_client: SyncHTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    _add_chat_stream(lothc_mocker, "POST")
+
+    with pytest.raises(HTTPDecodeError) as exc_info:
+        _ = list(sync_client.sse_post("chat", parser=_reject))
+
+    parse_error = exc_info.value.parse_error
+    assert exc_info.value.body == b'{"text": "text"}'
+    assert isinstance(parse_error, ValueError)
+    assert isinstance(parse_error.__cause__, LookupError)
+
+
+async def test_sse_post_refuses_parser_with_into(
+    client: HTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    with pytest.raises(TypeError, match="at most one of 'into' or 'parser'"):
+        client.sse_post("chat", into=cast(Any, str), parser=_parse_chunk)
+
+    assert lothc_mocker.get_call_count() == 0
+
+
+def test_sync_sse_post_refuses_parser_with_into(
+    sync_client: SyncHTTPClient, lothc_mocker: LOTHCMocker
+) -> None:
+    with pytest.raises(TypeError, match="at most one of 'into' or 'parser'"):
+        sync_client.sse_post("chat", into=cast(Any, str), parser=_parse_chunk)
+
+    assert lothc_mocker.get_call_count() == 0

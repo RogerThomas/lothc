@@ -45,7 +45,12 @@ def _sync_only_parameters() -> dict[str, frozenset[str]]:
     # `interruptible=` runs a blocking sync read on a worker thread so Ctrl-C can land; an async
     # read is already cancellable, so there's nothing for the async client to opt into.
     interruptible = frozenset({"interruptible"})
-    return {"sse": interruptible, "stream_get": interruptible, "stream_post": interruptible}
+    return {
+        "sse": interruptible,
+        "sse_post": interruptible,
+        "stream_get": interruptible,
+        "stream_post": interruptible,
+    }
 
 
 def _differing_implementations() -> dict[str, str]:

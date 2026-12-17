@@ -205,7 +205,7 @@ def _as_parse_error(error: Exception) -> ValueError:
 class HTTPDecodeError(ValueError):
     """Raised when a successful response (status below 400) was received but couldn't be decoded:
     its body into `into=`, its headers into `response_headers_type`, a line of `stream_get`/
-    `stream_post` into `into=`, or an `sse()` event's data into `into=`.
+    `stream_post` into `into=`, or an `sse()` event's data into `into=` (or through `parser=`).
 
     Neither an `HTTPResponseError` (the status was fine) nor an `HTTPTransportError` (a response
     WAS received), and a `ValueError` like every decode failure. `.parse_error` is the decode
@@ -271,15 +271,15 @@ def _rebuild_http_decode_error(
 
 
 def _decode_error(
-    error: ValueError | RecursionError,
+    error: Exception,
     status: int,
     body: bytes,
     request: RequestInfo,
     headers: CaseInsensitiveDict,
 ) -> HTTPDecodeError:
     """The `HTTPDecodeError` for a successful response whose `body` (or one streamed line or
-    event's data) decoding rejected with `error`, chained to it. Off the hot path: only a failed
-    decode builds one."""
+    event's data) decoding rejected with `error`, or whose event data an `sse()` `parser=`
+    raised `error` on, chained to it. Off the hot path: only a failed decode builds one."""
     decode_error = HTTPDecodeError(status, body, request, _as_parse_error(error), headers=headers)
     decode_error.__cause__ = error
     return decode_error
