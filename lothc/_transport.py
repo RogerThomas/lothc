@@ -1369,12 +1369,14 @@ class _Transport:  # pylint: disable=too-many-instance-attributes
             last_event_id,
         )
 
-    def _sse_source(self, path: str, call: _StreamCall, last_event_id: str) -> _PoolStreamSource:
+    def _sse_source(
+        self, method: str, path: str, call: _StreamCall, last_event_id: str
+    ) -> _PoolStreamSource:
         pool = self._pool
         if pool is None:
             raise self._closed_error()
         return self._stream_source(
-            pool, "GET", path, call, "text/event-stream", last_event_id or None
+            pool, method, path, call, "text/event-stream", last_event_id or None
         )
 
     async def open(self) -> None:
@@ -1645,11 +1647,16 @@ class _Transport:  # pylint: disable=too-many-instance-attributes
 
     def sse(
         self,
+        method: str,
         path: str,
         params: Params | None,
         headers: Headers | None,
         timeout: float | None,
+        json: JSONPayload | None,
+        data: Params | None,
+        content: str | bytes | None,
         into: _Into,
+        parser: Callable[[str], object] | None,
         *,
         skip_auth: bool,
         raises: _RaisesArg | None,
@@ -1657,18 +1664,26 @@ class _Transport:  # pylint: disable=too-many-instance-attributes
         reconnect_delay: float,
         reconnect_on_close: bool,
     ) -> AsyncGenerator[SSEEvent[Any]]:
-        """`sse()`'s events. `timeout` is each connection's total cap, if given."""
+        """`sse()`/`sse_post()`'s events. `timeout` is each connection's total cap, if given.
+        Not a generator itself, so passing both `into` and `parser` raises at the call."""
+        if into is not None and parser is not None:
+            raise TypeError("Provide at most one of 'into' or 'parser'")
         call = _StreamCall(
             params,
             headers,
             timeout,
+            json,
+            data,
+            None,
+            content,
             skip_auth=skip_auth,
             check_status=True,
             raises=raises,
         )
         return _sse_events(
-            partial(self._sse_source, path, call),
+            partial(self._sse_source, method, path, call),
             into,
+            parser,
             raises,
             max_reconnects=max_reconnects,
             reconnect_delay=reconnect_delay,
@@ -1687,14 +1702,18 @@ class _Transport:  # pylint: disable=too-many-instance-attributes
         form: Form | None,
         content: str | bytes | None,
         into: _Into,
+        parser: Callable[[str], object] | None,
         *,
         skip_auth: bool,
         infer_mime_type_from_file_extension: bool,
         raises: _RaisesArg | None,
         max_retries: int | None,
     ) -> AsyncGenerator[Any]:
-        """`stream_get`/`stream_post`: raw chunks, or one decoded value per line with `into`. Not
-        a generator itself, so a closed client raises at the call."""
+        """`stream_get`/`stream_post`: raw chunks, or one decoded value per line with `into` or
+        `parser`. Not a generator itself, so a closed client, or both `into` and `parser`, raises
+        at the call."""
+        if into is not None and parser is not None:
+            raise TypeError("Provide at most one of 'into' or 'parser'")
         pool = self._pool
         if pool is None:
             raise self._closed_error()
@@ -1713,7 +1732,9 @@ class _Transport:  # pylint: disable=too-many-instance-attributes
             raises=raises,
             max_retries=max_retries,
         )
-        return _stream_lines(self._stream_source(pool, method, path, call), into, raises, idle)
+        return _stream_lines(
+            self._stream_source(pool, method, path, call), into, parser, raises, idle
+        )
 
     async def download(
         self,
@@ -2052,13 +2073,13 @@ class _SyncTransport:
         )
 
     def _sse_source(
-        self, path: str, call: _StreamCall, last_event_id: str
+        self, method: str, path: str, call: _StreamCall, last_event_id: str
     ) -> _SyncPoolStreamSource:
         pool = self._pool
         if pool is None:
             raise self._closed_error()
         return self._stream_source(
-            pool, "GET", path, call, "text/event-stream", last_event_id or None
+            pool, method, path, call, "text/event-stream", last_event_id or None
         )
 
     def open(self) -> None:
@@ -2308,11 +2329,16 @@ class _SyncTransport:
 
     def sse(
         self,
+        method: str,
         path: str,
         params: Params | None,
         headers: Headers | None,
         timeout: float | None,
+        json: JSONPayload | None,
+        data: Params | None,
+        content: str | bytes | None,
         into: _Into,
+        parser: Callable[[str], object] | None,
         *,
         skip_auth: bool,
         raises: _RaisesArg | None,
@@ -2321,18 +2347,26 @@ class _SyncTransport:
         reconnect_on_close: bool,
         interruptible: bool,
     ) -> Generator[SSEEvent[Any]]:
-        """`sse()`'s events. `timeout` is each connection's total cap, if given."""
+        """`sse()`/`sse_post()`'s events. `timeout` is each connection's total cap, if given.
+        Not a generator itself, so passing both `into` and `parser` raises at the call."""
+        if into is not None and parser is not None:
+            raise TypeError("Provide at most one of 'into' or 'parser'")
         call = _StreamCall(
             params,
             headers,
             timeout,
+            json,
+            data,
+            None,
+            content,
             skip_auth=skip_auth,
             check_status=True,
             raises=raises,
         )
         return _sse_events_sync(
-            partial(self._sse_source, path, call),
+            partial(self._sse_source, method, path, call),
             into,
+            parser,
             raises,
             max_reconnects=max_reconnects,
             reconnect_delay=reconnect_delay,
@@ -2352,6 +2386,7 @@ class _SyncTransport:
         form: Form | None,
         content: str | bytes | None,
         into: _Into,
+        parser: Callable[[str], object] | None,
         *,
         skip_auth: bool,
         infer_mime_type_from_file_extension: bool,
@@ -2359,8 +2394,11 @@ class _SyncTransport:
         max_retries: int | None,
         interruptible: bool,
     ) -> Generator[Any]:
-        """`stream_get`/`stream_post`: raw chunks, or one decoded value per line with `into`. Not
-        a generator itself, so a closed client raises at the call."""
+        """`stream_get`/`stream_post`: raw chunks, or one decoded value per line with `into` or
+        `parser`. Not a generator itself, so a closed client, or both `into` and `parser`, raises
+        at the call."""
+        if into is not None and parser is not None:
+            raise TypeError("Provide at most one of 'into' or 'parser'")
         pool = self._pool
         if pool is None:
             raise self._closed_error()
@@ -2382,6 +2420,7 @@ class _SyncTransport:
         return _stream_lines_sync(
             self._stream_source(pool, method, path, call),
             into,
+            parser,
             raises,
             idle,
             interruptible=interruptible,

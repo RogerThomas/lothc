@@ -109,6 +109,24 @@ async for event in client.sse("events", into=ItemCreated | ItemDeleted):
 - pydantic tries each member in turn, or dispatches on an explicit discriminator field (see the
   [pydantic docs on discriminated unions](https://docs.pydantic.dev/latest/concepts/unions/#discriminated-unions)).
 
+## Your own parser — `parser`
+
+Some streams send data that no `into` type can decode. OpenAI's ends with a non-JSON
+`data: [DONE]`. Pass `parser` instead of `into`: a function that gets each event's data as
+`str` and returns `.data`.
+
+```python
+def parse_chunk(data: str) -> ChatChunk | None:
+    return None if data == "[DONE]" else msgspec.json.decode(data, type=ChatChunk)
+
+
+async for event in client.sse_post("chat/completions", json=request, parser=parse_chunk):
+    event.data  # ChatChunk
+```
+
+When `parser` returns `None`, the event is skipped. Anything it raises becomes an
+`HTTPDecodeError`. Passing both `parser` and `into` raises `TypeError`.
+
 ## Timeouts
 
 The client's `timeout` doesn't apply to `sse()`; set `read_timeout` to detect a stalled stream.
@@ -151,6 +169,24 @@ async for event in client.sse(
 
 Records without a `data:` line dispatch no event, but their `id:` and `retry:` fields still take
 effect — a server can prime the reconnect delay or the last-event-id before sending anything.
+
+## POST with a body — `sse_post`
+
+`sse_post()` takes the same arguments as `sse()` plus a request body: at most one of `json=`,
+`data=` or `content=`, as `post()` takes them. LLM APIs stream a completion this way:
+
+```python
+async for event in client.sse_post(
+    "v1/chat/completions",
+    json={"model": "model", "stream": True, "messages": [...]},
+    into=dict,
+):
+    ...
+```
+
+`sse_post()` doesn't reconnect by default (`max_reconnects=0`): a dropped stream raises, since a
+reconnect sends the POST again, which would run the generation again. Pass `max_reconnects` to
+opt in. Each reconnect then sends the same body with `Last-Event-ID`.
 
 ## Errors
 
