@@ -15,13 +15,19 @@ from ._decode import (
     _Decoder,
     _decoder_for,
     _Into,
+    _ParserDecoder,
     _SSEBytesDecoder,
-    _SSEParserDecoder,
     _TextDecoder,
 )
 from ._errors import HTTPTransportError, RequestInfo, _decode_error
 from ._raises import _RaisesArg, _validate_raises
-from ._streaming import _ResponseHead, _StreamSource, _sync_stream_chunks, _SyncStreamSource
+from ._streaming import (
+    _decode_failures,
+    _ResponseHead,
+    _StreamSource,
+    _sync_stream_chunks,
+    _SyncStreamSource,
+)
 
 
 @dataclass(slots=True, kw_only=True)
@@ -176,7 +182,7 @@ def _sse_data_decoder(into: _Into, parser: Callable[[str], object] | None) -> _D
     `_decoder_for`'s: `data` arrives as text, so the default (`into=None`) keeps it as text and
     `into=bytes` encodes it back. A `parser` is never given with an `into` (`sse()` refuses it)."""
     if parser is not None:
-        return _SSEParserDecoder(parser)
+        return _ParserDecoder(parser)
     if into is bytes:
         return _SSEBytesDecoder()
     decoder = _decoder_for(into)
@@ -206,16 +212,13 @@ def _dispatch_sse_record(
         state.last_event_id = parsed_record.id
     if parsed_record.data is None:
         return None
-    # A `parser=` is the caller's own code, so anything it raises is a decode failure.
-    parsing = isinstance(decoder, _SSEParserDecoder)
-    failures = Exception if parsing else (ValueError, RecursionError)
     try:
         data = _decode_json_line(parsed_record.data, decoder)
-    except failures as error:
+    except _decode_failures(decoder) as error:
         raise _decode_error(
             error, head.status, parsed_record.data.encode(), request, head.headers
         ) from error
-    if parsing and data is None:
+    if data is None and isinstance(decoder, _ParserDecoder):
         return None
     return SSEEvent(id=state.last_event_id, event=parsed_record.event, data=data)
 

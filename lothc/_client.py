@@ -1521,6 +1521,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: None = None,
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
     ) -> AsyncGenerator[bytes]: ...
@@ -1534,6 +1535,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: type[dict[Any, Any]],
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
     ) -> AsyncGenerator[dict[str, Any]]: ...
@@ -1547,6 +1549,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: TypeAdapterTyping[TLine] | DecoderTyping[TLine],
+        parser: None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
     ) -> AsyncGenerator[TLine]: ...
@@ -1560,6 +1563,21 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: TypeForm[TLine],
+        parser: None = None,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_retries: int | None = None,
+    ) -> AsyncGenerator[TLine]: ...
+    @overload
+    def stream_get[TLine](
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        into: None = None,
+        parser: Callable[[str], TLine | None],
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
     ) -> AsyncGenerator[TLine]: ...
@@ -1572,6 +1590,7 @@ class HTTPClient:
         timeout: float | None = None,
         skip_auth: bool = False,
         into: TypeForm[Any] | TypeAdapterTyping[Any] | DecoderTyping[Any] | None = None,
+        parser: Callable[[str], Any] | None = None,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
     ) -> AsyncGenerator[Any]:
@@ -1588,6 +1607,10 @@ class HTTPClient:
 
         A 4xx/5xx response always raises `HTTPResponseError`, whatever the client's
         `raise_for_status`. A line that doesn't decode into `into` raises `HTTPDecodeError`.
+
+        `parser` replaces `into` with your own function: it gets each non-blank line as `str`
+        (a CRLF's `\r` dropped) and returns the value to yield, or `None` to skip the line.
+        Anything it raises is an `HTTPDecodeError`. Passing both is a `TypeError`.
         """
         return self._transport.stream_lines(
             "GET",
@@ -1600,6 +1623,7 @@ class HTTPClient:
             None,
             None,
             into,
+            parser,
             skip_auth=skip_auth,
             infer_mime_type_from_file_extension=True,
             raises=raises,
@@ -1620,6 +1644,7 @@ class HTTPClient:
         form: Form | None = None,
         content: str | bytes | None = None,
         into: None = None,
+        parser: None = None,
         infer_mime_type_from_file_extension: bool = True,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
@@ -1638,6 +1663,7 @@ class HTTPClient:
         form: Form | None = None,
         content: str | bytes | None = None,
         into: type[dict[Any, Any]],
+        parser: None = None,
         infer_mime_type_from_file_extension: bool = True,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
@@ -1656,6 +1682,7 @@ class HTTPClient:
         form: Form | None = None,
         content: str | bytes | None = None,
         into: TypeAdapterTyping[TLine] | DecoderTyping[TLine],
+        parser: None = None,
         infer_mime_type_from_file_extension: bool = True,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
@@ -1674,6 +1701,26 @@ class HTTPClient:
         form: Form | None = None,
         content: str | bytes | None = None,
         into: TypeForm[TLine],
+        parser: None = None,
+        infer_mime_type_from_file_extension: bool = True,
+        raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
+        max_retries: int | None = None,
+    ) -> AsyncGenerator[TLine]: ...
+    @overload
+    def stream_post[TLine](
+        self,
+        path: str,
+        *,
+        params: Params | None = None,
+        headers: Headers | None = None,
+        timeout: float | None = None,
+        skip_auth: bool = False,
+        json: JSONPayload | None = None,
+        data: Params | None = None,
+        form: Form | None = None,
+        content: str | bytes | None = None,
+        into: None = None,
+        parser: Callable[[str], TLine | None],
         infer_mime_type_from_file_extension: bool = True,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
@@ -1691,6 +1738,7 @@ class HTTPClient:
         form: Form | None = None,
         content: str | bytes | None = None,
         into: TypeForm[Any] | TypeAdapterTyping[Any] | DecoderTyping[Any] | None = None,
+        parser: Callable[[str], Any] | None = None,
         infer_mime_type_from_file_extension: bool = True,
         raises: type[HTTPResponseError[Any]] | Sequence[type[HTTPResponseError[Any]]] | None = None,
         max_retries: int | None = None,
@@ -1719,6 +1767,7 @@ class HTTPClient:
             form,
             content,
             into,
+            parser,
             skip_auth=skip_auth,
             infer_mime_type_from_file_extension=infer_mime_type_from_file_extension,
             raises=raises,

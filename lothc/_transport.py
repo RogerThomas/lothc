@@ -1702,14 +1702,18 @@ class _Transport:  # pylint: disable=too-many-instance-attributes
         form: Form | None,
         content: str | bytes | None,
         into: _Into,
+        parser: Callable[[str], object] | None,
         *,
         skip_auth: bool,
         infer_mime_type_from_file_extension: bool,
         raises: _RaisesArg | None,
         max_retries: int | None,
     ) -> AsyncGenerator[Any]:
-        """`stream_get`/`stream_post`: raw chunks, or one decoded value per line with `into`. Not
-        a generator itself, so a closed client raises at the call."""
+        """`stream_get`/`stream_post`: raw chunks, or one decoded value per line with `into` or
+        `parser`. Not a generator itself, so a closed client, or both `into` and `parser`, raises
+        at the call."""
+        if into is not None and parser is not None:
+            raise TypeError("Provide at most one of 'into' or 'parser'")
         pool = self._pool
         if pool is None:
             raise self._closed_error()
@@ -1728,7 +1732,9 @@ class _Transport:  # pylint: disable=too-many-instance-attributes
             raises=raises,
             max_retries=max_retries,
         )
-        return _stream_lines(self._stream_source(pool, method, path, call), into, raises, idle)
+        return _stream_lines(
+            self._stream_source(pool, method, path, call), into, parser, raises, idle
+        )
 
     async def download(
         self,
@@ -2380,6 +2386,7 @@ class _SyncTransport:
         form: Form | None,
         content: str | bytes | None,
         into: _Into,
+        parser: Callable[[str], object] | None,
         *,
         skip_auth: bool,
         infer_mime_type_from_file_extension: bool,
@@ -2387,8 +2394,11 @@ class _SyncTransport:
         max_retries: int | None,
         interruptible: bool,
     ) -> Generator[Any]:
-        """`stream_get`/`stream_post`: raw chunks, or one decoded value per line with `into`. Not
-        a generator itself, so a closed client raises at the call."""
+        """`stream_get`/`stream_post`: raw chunks, or one decoded value per line with `into` or
+        `parser`. Not a generator itself, so a closed client, or both `into` and `parser`, raises
+        at the call."""
+        if into is not None and parser is not None:
+            raise TypeError("Provide at most one of 'into' or 'parser'")
         pool = self._pool
         if pool is None:
             raise self._closed_error()
@@ -2410,6 +2420,7 @@ class _SyncTransport:
         return _stream_lines_sync(
             self._stream_source(pool, method, path, call),
             into,
+            parser,
             raises,
             idle,
             interruptible=interruptible,

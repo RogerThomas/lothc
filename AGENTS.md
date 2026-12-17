@@ -141,9 +141,11 @@ Every body verb returns a `Response[TData]`: `.data` (the body decoded as `into`
 - `sse_post(path, *, ..., json=None, data=None, content=None, into=None, parser=None, max_reconnects=0, ...) -> Generator[SSEEvent[TData]]` —
   `sse` over a POST with a body (at most one of `json`/`data`/`content`, no `form`); doesn't
   reconnect unless `max_reconnects` is set, since a reconnect re-sends the POST
-- `stream_get(path, *, params=None, headers=None, into=None) -> Generator[bytes | TLine]` —
-  raw unbuffered bytes by default; `into` switches to newline-buffered per-line decode
-- `stream_post(path, *, ..., json=None, data=None, form=None, content=None, into=None, ...) -> Generator[bytes | TLine]`
+- `stream_get(path, *, params=None, headers=None, into=None, parser=None) -> Generator[bytes | TLine]` —
+  raw unbuffered bytes by default; `into` switches to newline-buffered per-line decode;
+  `parser` (`Callable[[str], TLine | None]`, not with `into`, else `TypeError`) gets each
+  non-blank line as `str` (CRLF's `\r` dropped); its `None` skips the line; anything it raises is `HTTPDecodeError`
+- `stream_post(path, *, ..., json=None, data=None, form=None, content=None, into=None, parser=None, ...) -> Generator[bytes | TLine]`
   (async: `AsyncGenerator`). Generators so a caller can `close()`/`aclose()` one it stops reading early.
 - `download(path, dest=None, *, params=None, headers=None, raise_for_status=None) -> bytes | None` —
   large bodies: no `dest` returns `bytes` (one pre-grown buffer), `dest` (`str` or

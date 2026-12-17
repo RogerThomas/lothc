@@ -32,7 +32,14 @@ from typing import (
     Protocol,
 )
 
-from ._decode import _decode_json_line, _decoder_for, _Into, _TextDecoder
+from ._decode import (
+    _decode_json_line,
+    _Decoder,
+    _decoder_for,
+    _Into,
+    _ParserDecoder,
+    _TextDecoder,
+)
 from ._errors import (
     HTTPDecodeError,
     HTTPTimeoutError,
@@ -472,8 +479,14 @@ def _sync_stream_chunks(
             yield bytes(chunk)
 
 
+def _decode_failures(decoder: _Decoder) -> type[Exception] | tuple[type[Exception], ...]:
+    """What decoding a streamed item with `decoder` raises as a decode failure: anything a
+    `parser=` raises (it's the caller's own code), else a decode library's own errors."""
+    return Exception if isinstance(decoder, _ParserDecoder) else (ValueError, RecursionError)
+
+
 def _line_decode_error(
-    error: ValueError | RecursionError, line: bytearray, head: _ResponseHead, request: RequestInfo
+    error: Exception, line: bytearray, head: _ResponseHead, request: RequestInfo
 ) -> HTTPDecodeError:
     """The `HTTPDecodeError` for one streamed `line` that didn't decode."""
     return _decode_error(error, head.status, bytes(line), request, head.headers)
@@ -482,14 +495,16 @@ def _line_decode_error(
 async def _stream_lines(
     source: _StreamSource,
     into: _Into,
+    parser: Callable[[str], object] | None,
     raises: _RaisesArg | None,
     idle: float | None,
 ) -> AsyncGenerator[Any]:
     """`stream_get`/`stream_post` over either transport: raw chunks, or one decoded value per
-    line with `into`. `idle` is the longest gap allowed between chunks (`None`: no limit)."""
+    line with `into` or `parser` (whose `None` skips the line). `idle` is the longest gap allowed
+    between chunks (`None`: no limit)."""
     _validate_raises(raises)
     # Resolved before connecting, so an unusable `into` fails without a request.
-    decoder = _decoder_for(into)
+    decoder = _decoder_for(into) if parser is None else _ParserDecoder(parser)
     await source.prepare()
     try:
         async with AsyncExitStack() as stack:
@@ -502,6 +517,8 @@ async def _stream_lines(
                         return
                     yield bytes(chunk)
             raw_text = isinstance(decoder, _TextDecoder)
+            failures = _decode_failures(decoder)
+            parsing = parser is not None
             complete_lines = _complete_text_lines if raw_text else _complete_ndjson_lines
             pending = bytearray()
             while True:
@@ -511,18 +528,20 @@ async def _stream_lines(
                 for line in complete_lines(pending, chunk):
                     try:
                         value = _decode_json_line(line, decoder)
-                    except (ValueError, RecursionError) as error:
+                    except failures as error:
                         raise _line_decode_error(error, line, head, source.request_info) from error
-                    yield value
+                    if not parsing or value is not None:
+                        yield value
             final_line = _final_line(pending, raw_text=raw_text)
             if final_line is not None:
                 try:
                     value = _decode_json_line(final_line, decoder)
-                except (ValueError, RecursionError) as error:
+                except failures as error:
                     raise _line_decode_error(
                         error, final_line, head, source.request_info
                     ) from error
-                yield value
+                if not parsing or value is not None:
+                    yield value
     except source.failures as error:
         raise source.failure(error) from error
 
@@ -530,6 +549,7 @@ async def _stream_lines(
 def _stream_lines_sync(
     source: _SyncStreamSource,
     into: _Into,
+    parser: Callable[[str], object] | None,
     raises: _RaisesArg | None,
     idle: float | None,
     *,
@@ -538,7 +558,7 @@ def _stream_lines_sync(
     """Sync mirror of `_stream_lines`, reading through `_sync_stream_chunks`."""
     _validate_raises(raises)
     # Resolved before connecting, so an unusable `into` fails without a request.
-    decoder = _decoder_for(into)
+    decoder = _decoder_for(into) if parser is None else _ParserDecoder(parser)
     source.prepare()
     # The response stays inside `_sync_stream_chunks`, so its head comes back through this,
     # before the first chunk, for a line that doesn't decode.
@@ -551,26 +571,30 @@ def _stream_lines_sync(
             yield from chunks
             return
         raw_text = isinstance(decoder, _TextDecoder)
+        failures = _decode_failures(decoder)
+        parsing = parser is not None
         complete_lines = _complete_text_lines if raw_text else _complete_ndjson_lines
         pending = bytearray()
         for chunk in chunks:
             for line in complete_lines(pending, chunk):
                 try:
                     value = _decode_json_line(line, decoder)
-                except (ValueError, RecursionError) as error:
+                except failures as error:
                     raise _line_decode_error(
                         error, line, head_sink[0], source.request_info
                     ) from error
-                yield value
+                if not parsing or value is not None:
+                    yield value
         final_line = _final_line(pending, raw_text=raw_text)
         if final_line is not None:
             try:
                 value = _decode_json_line(final_line, decoder)
-            except (ValueError, RecursionError) as error:
+            except failures as error:
                 raise _line_decode_error(
                     error, final_line, head_sink[0], source.request_info
                 ) from error
-            yield value
+            if not parsing or value is not None:
+                yield value
     except source.failures as error:
         raise source.failure(error) from error
 

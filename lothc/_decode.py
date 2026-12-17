@@ -145,14 +145,16 @@ class _SSEBytesDecoder:
 
 
 @dataclass(slots=True)
-class _SSEParserDecoder:
-    """`sse(parser=)`: an event's `data` text through the caller's own function, whose `None`
-    skips the event (`_dispatch_sse_record`). Only `sse()` uses it."""
+class _ParserDecoder:
+    """`parser=` on a streaming verb: an SSE event's `data`, or a streamed line, through the
+    caller's own function, whose `None` skips the item. A line is strict UTF-8, as for `into=str`,
+    and loses the `\r` a CRLF terminator leaves (SSE `data` never has one)."""
 
     parser: Callable[[str], object]
 
     def decode(self, data: Buffer | str) -> object:
-        return self.parser(data if isinstance(data, str) else str(data, "utf-8"))
+        text = data if isinstance(data, str) else str(data, "utf-8")
+        return self.parser(text.removesuffix("\r"))
 
 
 type _Decoder = (
@@ -162,7 +164,7 @@ type _Decoder = (
     | _DictSubclassDecoder
     | _TextDecoder
     | _SSEBytesDecoder
-    | _SSEParserDecoder
+    | _ParserDecoder
 )
 type _Into = TypeForm[Any] | TypeAdapterTyping[Any] | DecoderTyping[Any] | None
 
