@@ -7,6 +7,13 @@ messages; 0.0.17 to 0.0.19 were hand-written in the
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. Releases up to and including
 0.0.16 predate this file; see [GitHub Releases](https://github.com/RogerThomas/lothc/releases).
 
+## [0.5.1](https://github.com/RogerThomas/lothc/compare/0.5.0...0.5.1) (2026-12-17)
+
+
+### Features
+
+* add sse_post, Server-Sent Events over a POST with a body ([#106](https://github.com/RogerThomas/lothc/issues/106)) ([e21a90c](https://github.com/RogerThomas/lothc/commit/e21a90c681215a6e699d696f5d802967f858329c))
+
 ## [0.5.0](https://github.com/RogerThomas/lothc/compare/0.4.1...0.5.0) (2026-12-16)
 
 
