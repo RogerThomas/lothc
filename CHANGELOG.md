@@ -12,13 +12,13 @@ messages; 0.0.17 to 0.0.19 were hand-written in the
 
 ### Features
 
-* add sse_post, Server-Sent Events over a POST with a body ([#106](https://github.com/RogerThomas/lothc/issues/106)) ([e21a90c](https://github.com/RogerThomas/lothc/commit/e21a90c681215a6e699d696f5d802967f858329c))
-* name the request in a status error's message and collapse the body's whitespace ([#105](https://github.com/RogerThomas/lothc/issues/105)) ([b0b8e8c](https://github.com/RogerThomas/lothc/commit/b0b8e8cef18eb8b370cbcaec165b93bbe380191d))
+* add sse_post, Server-Sent Events over a POST with a body ([#106](https://github.com/RogerThomas/lothc/pull/106)) ([e21a90c](https://github.com/RogerThomas/lothc/commit/e21a90c681215a6e699d696f5d802967f858329c))
+* name the request in a status error's message and collapse the body's whitespace ([#105](https://github.com/RogerThomas/lothc/pull/105)) ([b0b8e8c](https://github.com/RogerThomas/lothc/commit/b0b8e8cef18eb8b370cbcaec165b93bbe380191d))
 
 
 ### Documentation
 
-* benchmark the 0.5.0 wheel at 100,000 requests, pyreqwest included ([#104](https://github.com/RogerThomas/lothc/issues/104)) ([7ba3d93](https://github.com/RogerThomas/lothc/commit/7ba3d93b28555e738cbc73098cbffcf5089edc7a))
+* benchmark the 0.5.0 wheel at 100,000 requests, pyreqwest included ([#104](https://github.com/RogerThomas/lothc/pull/104)) ([7ba3d93](https://github.com/RogerThomas/lothc/commit/7ba3d93b28555e738cbc73098cbffcf5089edc7a))
 
 ## [0.5.0](https://github.com/RogerThomas/lothc/compare/0.4.1...0.5.0) (2026-12-16)
 
