@@ -54,12 +54,12 @@ validated pydantic or msgspec type.
 
 ## Fast
 
-lothc runs async `get(into=Struct)` at 97,501 requests a second under load, each decoded into a
+lothc runs async `get(into=Struct)` at 91,615 requests a second under load, each decoded into a
 validated msgspec `Struct`.
 
 ![HTTP client throughput race — lothc finishes first, and other libraries take much longer](https://raw.githubusercontent.com/RogerThomas/lothc/main/assets/perf-race.svg)
 
-50,000 requests at concurrency 100 on an AWS `c8a.xlarge`, validation included.
+100,000 requests at concurrency 100 on an AWS `c8a.xlarge`, validation included.
 [Full numbers](https://rogerthomas.github.io/lothc/benchmarks/).
 
 ## Highlights

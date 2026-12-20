@@ -19,7 +19,7 @@ if [ -n "$func" ]; then
     func=$(printf '%s' "$func" | tr '-' '_')
     # "perf.py:FUNC" (not "perf.py FUNC") — yeetr treats a bare positional FUNC as
     # ambiguous here because main()'s first param is also a plain string (url).
-    exec uv run --no-sync yeet "perf.py:$func" "$target_url" "$@"
+    exec uv run --no-sync ${LOTHC_VERSION:+--with=lothc==$LOTHC_VERSION} yeet "perf.py:$func" "$target_url" "$@"
 else
-    exec uv run --no-sync yeet perf.py "$target_url" "$@"
+    exec uv run --no-sync ${LOTHC_VERSION:+--with=lothc==$LOTHC_VERSION} yeet perf.py "$target_url" "$@"
 fi

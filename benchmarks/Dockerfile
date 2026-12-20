@@ -37,10 +37,20 @@ COPY perf.py ./perf.py
 # asv (regression-benchmark tracking of lothc's own history, unrelated to this cross-library
 # perf.py comparison) builds from source; excluded since perf.py never imports it and task perf
 # doesn't need it installed.
-RUN uv sync --frozen --group dev --group perf --no-install-package asv
+# LOTHC_VERSION benchmarks that release's (PGO-built) wheel from PyPI, layered on by entrypoint.sh,
+# instead of a plain build of this checkout, whose lothc/ is then removed so it can't shadow it.
+ARG LOTHC_VERSION=""
+RUN if [ -n "$LOTHC_VERSION" ]; then \
+        rm -rf lothc rust \
+        && uv sync --frozen --no-install-project --group dev --group perf --no-install-package asv; \
+    else \
+        uv sync --frozen --group dev --group perf --no-install-package asv; \
+    fi
 
 FROM python:3.14-slim AS runtime
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+ARG LOTHC_VERSION=""
+ENV LOTHC_VERSION=$LOTHC_VERSION
 
 WORKDIR /app
 COPY --from=runtime-builder /app /app
