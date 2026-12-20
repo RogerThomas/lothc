@@ -12,6 +12,7 @@ raised as is `_raises.py`'s.
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, ClassVar
+from urllib.parse import urlsplit, urlunsplit
 
 from ._decode import _JSONObjectDecoder
 from ._headers import CaseInsensitiveDict
@@ -37,6 +38,21 @@ def _json_object_or_none(body: bytes) -> dict[str, Any] | None:
         return _JSONObjectDecoder().decode(body)
     except (ValueError, RecursionError):  # `RecursionError`: nested too deep for stdlib `json`
         return None
+
+
+def _message_url(url: str) -> str:
+    """`url` for an error message: no `user:password@` or query string, which would put
+    credentials and API keys into every log that records the error."""
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
+
+
+def _message_snippet(body: bytes) -> str:
+    """The start of `body` for an error message: its first 100 characters once each run of
+    whitespace is one space, so a pretty-printed JSON body's indentation doesn't use them up."""
+    # 1,000 bytes holds 100 characters of content under any realistic indentation.
+    text = " ".join(body[:1000].decode(errors="replace").split())
+    return text if len(text) <= 100 and len(body) <= 1000 else f"{text[:100]}…"
 
 
 def _status_set(status: int | Iterable[int], cls: type) -> frozenset[int]:
@@ -81,7 +97,9 @@ class HTTPResponseError[P = object](Exception):
     `.request` is the request actually sent — the target you asked for, not necessarily the one a
     final response came from if redirects were followed. `.headers` are the error response's own
     (e.g. a `Retry-After` once retries are exhausted, or a request id to quote to support), and
-    `.body` is the whole body; `.body_start` is just its first 100 bytes, as used in the message.
+    `.body` is the whole body; `.body_start` is just its first 100 bytes. The message names the
+    method and URL (without credentials or query string) and quotes the body's first 100
+    characters, each run of whitespace as one space.
 
     Subclass it to have an error body decoded and raised as its own class, and pass the subclasses
     as `raises=`: `class QuotaExceededError(HTTPResponseError[QuotaExceeded], status=429): ...`
@@ -130,9 +148,10 @@ class HTTPResponseError[P = object](Exception):
         if problem is not _unread_problem:
             self.__dict__["_problem"] = problem
         self.headers = headers if headers is not None else CaseInsensitiveDict()
-        snippet = self.body_start.decode(errors="replace")
-        truncation_marker = "…" if len(body) > 100 else ""
-        super().__init__(f"Request failed with status {status}: {snippet}{truncation_marker}")
+        super().__init__(
+            f"{request.method} {_message_url(request.url)} failed with status {status}:"
+            f" {_message_snippet(body)}"
+        )
 
     def _read_problem(self) -> P:
         try:
